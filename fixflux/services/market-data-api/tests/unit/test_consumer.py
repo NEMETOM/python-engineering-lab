@@ -1,6 +1,9 @@
 import asyncio
 from unittest.mock import MagicMock, patch
 
+import pytest
+from kafka.errors import NoBrokersAvailable
+
 from market_data_api.consumer import MarketDataConsumer
 
 
@@ -27,6 +30,15 @@ class TestConstruction:
         MarketDataConsumer(MagicMock(), loop)
         mock_create.assert_called_once_with("market_data", "market-data-api")
         loop.close()
+
+    @patch("market_data_api.consumer.create_consumer")
+    def test_unreachable_broker_fails_construction(self, mock_create):
+        # Fail fast at startup: an API that comes up without its consumer
+        # would accept WebSocket clients and never send them anything.
+        mock_create.side_effect = NoBrokersAvailable()
+
+        with pytest.raises(NoBrokersAvailable):
+            MarketDataConsumer(MagicMock(), MagicMock())
 
 
 class TestRun:
@@ -84,6 +96,31 @@ class TestRun:
         with patch("market_data_api.consumer.asyncio.run_coroutine_threadsafe"):
             consumer = MarketDataConsumer(manager, MagicMock())
             consumer._run()
+
+        manager.broadcast.assert_called_once()
+
+    # Known bug: MarketDataEvent(**value) raises TypeError, not
+    # ValidationError, for a value that is valid JSON but not an object, and
+    # _run only catches ValidationError. The daemon consumer thread then dies
+    # silently: no more market data, while /health still says ok.
+    # strict=True: once _run is fixed this XPASSes and fails the run, so the
+    # marker gets removed instead of hiding a passing test.
+    @pytest.mark.xfail(
+        strict=True,
+        raises=TypeError,
+        reason="_run only catches ValidationError; non-object values kill the thread",
+    )
+    @pytest.mark.parametrize("value", [None, ["AAPL"], "AAPL", 42])
+    @patch("market_data_api.consumer.asyncio.run_coroutine_threadsafe")
+    @patch("market_data_api.consumer.create_consumer")
+    def test_non_object_message_is_skipped_not_fatal(
+        self, mock_create, mock_run_threadsafe, value
+    ):
+        mock_create.return_value = [_msg(value), _msg(_VALID_EVENT)]
+        manager = MagicMock()
+        consumer = MarketDataConsumer(manager, MagicMock())
+
+        consumer._run()
 
         manager.broadcast.assert_called_once()
 

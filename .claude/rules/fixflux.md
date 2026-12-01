@@ -36,6 +36,9 @@ with. Don't regress any of these:
   `grafana_reader` (view only, read-only, 5s timeout, 3 connections). It's published as
   `127.0.0.1:8013`. The owner chose to keep it loopback-only (2026-11-22) after the Grafana
   incident below, even though the data is public by design. Don't drop the prefix unless asked.
+  Tailnet access since 2026-11-23: `http://fixflux-prod:8013`, via
+  `tailscale serve --bg --http=8013 http://127.0.0.1:8013` on the droplet (outside compose, like
+  the 3000 forward below; `tailscale serve status` lists both).
 - **Secrets live in `fixflux/.env` on the host** (gitignored): `GRAFANA_DB_READER_PASSWORD`,
   `PUBLIC_FEED_DB_READER_PASSWORD`, `GRAFANA_ADMIN_PASSWORD`. Never commit them, and never add a
   default for either reader password.

@@ -1,7 +1,9 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
+from kafka.errors import NoBrokersAvailable
 
 
 @pytest.fixture
@@ -27,7 +29,35 @@ class TestHealth:
         assert resp.json() == {"status": "ok", "service": "market-data-api"}
 
 
+class TestStartup:
+    def test_app_does_not_start_when_kafka_is_unreachable(self):
+        # The lifespan builds the consumer; if that fails the app must not
+        # come up and report itself healthy with no market data behind it.
+        from market_data_api.api.main import app
+
+        with (
+            patch(
+                "market_data_api.api.main.MarketDataConsumer",
+                side_effect=NoBrokersAvailable(),
+            ),
+            pytest.raises(NoBrokersAvailable),
+            TestClient(app),
+        ):
+            pass
+
+
 class TestWebSocketConnection:
+    def test_unknown_websocket_path_is_refused(self, client):
+        test_client, manager = client
+
+        with (
+            pytest.raises(WebSocketDisconnect),
+            test_client.websocket_connect("/ws/not-market-data"),
+        ):
+            pass
+
+        assert len(manager._connections) == 0
+
     def test_connecting_registers_with_the_connection_manager(self, client):
         test_client, manager = client
         with test_client.websocket_connect("/ws/market-data"):

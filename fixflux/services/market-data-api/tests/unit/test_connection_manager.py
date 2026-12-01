@@ -1,6 +1,8 @@
 import asyncio
 from unittest.mock import AsyncMock
 
+import pytest
+
 from market_data_api.connection_manager import ConnectionManager
 
 
@@ -18,6 +20,18 @@ class TestConnect:
 
         ws.accept.assert_called_once()
         assert ws in manager._connections
+
+    def test_failed_handshake_propagates_and_is_never_tracked(self):
+        # accept() must succeed before the socket is registered; otherwise
+        # every broadcast would hit a socket that never opened.
+        manager = ConnectionManager()
+        ws = _make_ws()
+        ws.accept.side_effect = RuntimeError("handshake failed")
+
+        with pytest.raises(RuntimeError, match="handshake failed"):
+            asyncio.run(manager.connect(ws))
+
+        assert ws not in manager._connections
 
 
 class TestDisconnect:
@@ -64,6 +78,20 @@ class TestBroadcast:
         assert dead not in manager._connections
         assert alive in manager._connections
         alive.send_json.assert_called_once()
+
+    def test_cancellation_is_not_swallowed_as_a_dead_connection(self):
+        # CancelledError is a BaseException, so `except Exception` lets it
+        # through: shutdown can still cancel a broadcast in progress. Widening
+        # that except would turn cancellation into "dropping dead connection".
+        manager = ConnectionManager()
+        ws = _make_ws()
+        ws.send_json.side_effect = asyncio.CancelledError()
+        asyncio.run(manager.connect(ws))
+
+        with pytest.raises(asyncio.CancelledError):
+            asyncio.run(manager.broadcast({"symbol": "AAPL"}))
+
+        assert ws in manager._connections  # not mistaken for a dead client
 
     def test_broadcast_with_no_connections_is_a_noop(self):
         manager = ConnectionManager()
