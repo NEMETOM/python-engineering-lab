@@ -3,7 +3,11 @@ from unittest.mock import MagicMock, patch
 import pytest
 from fastapi import WebSocketDisconnect
 from fastapi.testclient import TestClient
-from kafka.errors import NoBrokersAvailable
+from kafka.errors import KafkaTimeoutError
+
+# What kafka-python 3.0.12 (the repo pin) actually raises when no broker is
+# reachable, after ~30s. 2.x raised NoBrokersAvailable, which 3.x removed.
+_UNREACHABLE_BROKER = KafkaTimeoutError("Unable to bootstrap from redpanda:9092")
 
 
 @pytest.fixture
@@ -38,9 +42,9 @@ class TestStartup:
         with (
             patch(
                 "market_data_api.api.main.MarketDataConsumer",
-                side_effect=NoBrokersAvailable(),
+                side_effect=_UNREACHABLE_BROKER,
             ),
-            pytest.raises(NoBrokersAvailable),
+            pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
             TestClient(app),
         ):
             pass
