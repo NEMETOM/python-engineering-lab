@@ -103,17 +103,10 @@ class TestRun:
 
         manager.broadcast.assert_called_once()
 
-    # Known bug: MarketDataEvent(**value) raises TypeError, not
-    # ValidationError, for a value that is valid JSON but not an object, and
-    # _run only catches ValidationError. The daemon consumer thread then dies
-    # silently: no more market data, while /health still says ok.
-    # strict=True: once _run is fixed this XPASSes and fails the run, so the
-    # marker gets removed instead of hiding a passing test.
-    @pytest.mark.xfail(
-        strict=True,
-        raises=TypeError,
-        reason="_run only catches ValidationError; non-object values kill the thread",
-    )
+    # Regression: MarketDataEvent(**value) raises TypeError, not
+    # ValidationError, for a value that is valid JSON but not an object. When
+    # _run caught only ValidationError, that killed the daemon consumer thread
+    # silently: no more market data, while /health still said ok.
     @pytest.mark.parametrize("value", [None, ["AAPL"], "AAPL", 42])
     @patch("market_data_api.consumer.asyncio.run_coroutine_threadsafe")
     @patch("market_data_api.consumer.create_consumer")

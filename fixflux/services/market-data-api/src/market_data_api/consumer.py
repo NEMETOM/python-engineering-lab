@@ -48,7 +48,10 @@ class MarketDataConsumer:
         for msg in self._consumer:
             try:
                 event = MarketDataEvent(**msg.value)
-            except ValidationError as exc:
+            # TypeError: the value is valid JSON but not an object (null, a
+            # list, a string, a number), so ** can't unpack it. Uncaught, it
+            # would kill this daemon thread and silently stop all broadcasts.
+            except (ValidationError, TypeError) as exc:
                 logger.warning(f"skipping malformed market_data message: {exc}")
                 continue
 
