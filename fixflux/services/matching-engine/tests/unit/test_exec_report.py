@@ -4,7 +4,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from matching_engine.models import Trade
-from matching_engine.producer import Producer
+from matching_engine.producer import Producer, _new_to_fill_latency_seconds
 
 
 def _make_trade(**overrides):
@@ -221,3 +221,24 @@ class TestExecReportsBestEffort:
         with caplog.at_level("WARNING"):
             producer.send_exec_reports(_make_trade())
         assert "failed to emit exec report" in caplog.text
+
+
+# Regression: a timezone-naive approved_at raised TypeError (naive minus aware
+# datetime). Inside send_exec_reports the broad except swallowed it, so both
+# Fill reports were silently dropped just because a latency metric couldn't
+# be computed.
+def test_naive_approved_at_gives_no_latency_instead_of_raising():
+
+    assert _new_to_fill_latency_seconds("2026-01-01T00:00:00") is None
+
+
+def test_naive_approved_at_still_emits_both_fill_reports(producer, mock_exec_producer):
+
+    producer.send_exec_reports(
+        _make_trade(
+            buy_approved_at="2026-01-01T00:00:00",
+            sell_approved_at="2026-01-01T00:00:00",
+        )
+    )
+
+    assert mock_exec_producer.send.call_count == 2

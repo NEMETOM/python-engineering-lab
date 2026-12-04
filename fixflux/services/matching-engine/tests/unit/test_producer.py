@@ -2,6 +2,7 @@ from datetime import datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
+from kafka.errors import KafkaTimeoutError
 
 from matching_engine.models import Order, Trade
 from matching_engine.order_book import OrderBook
@@ -124,3 +125,36 @@ class TestSendBook:
         book = OrderBook()
         producer.send_book("AAPL", book)
         mock_kafka_producer.send.assert_called_once()
+
+
+class TestBrokerFailures:
+    @pytest.mark.parametrize(
+        "factory", ["create_producer", "create_exec_report_producer"]
+    )
+    def test_unreachable_broker_fails_construction(self, factory):
+
+        with (
+            patch("matching_engine.producer.create_producer"),
+            patch("matching_engine.producer.create_exec_report_producer"),
+            patch(
+                f"matching_engine.producer.{factory}",
+                side_effect=KafkaTimeoutError("Unable to bootstrap from redpanda:9092"),
+            ),
+            pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
+        ):
+            Producer()
+
+    def test_send_trade_failure_propagates(self, producer, mock_kafka_producer):
+        # Unlike exec reports (best effort, swallowed), a lost trade would be
+        # a gap in the compliance record, so the error must reach the caller.
+        mock_kafka_producer.send.side_effect = KafkaTimeoutError("buffer full")
+
+        with pytest.raises(KafkaTimeoutError, match="buffer full"):
+            producer.send_trade(_make_trade())
+
+    def test_send_book_failure_propagates(self, producer, mock_kafka_producer):
+
+        mock_kafka_producer.send.side_effect = KafkaTimeoutError("buffer full")
+
+        with pytest.raises(KafkaTimeoutError, match="buffer full"):
+            producer.send_book("AAPL", OrderBook())
