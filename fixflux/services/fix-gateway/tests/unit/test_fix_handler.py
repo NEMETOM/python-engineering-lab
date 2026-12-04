@@ -1,5 +1,7 @@
 # fixflux/services/fix-gateway/tests/unit/test_fix_handler.py
 
+import pytest
+
 from fix_gateway.fix_handler import FixHandler
 
 
@@ -81,3 +83,31 @@ def test_custom_delimiter():
 
     assert msg["35"] == "D"
     assert msg["55"] == "ETHUSD"
+
+
+def test_parse_rejects_undecoded_bytes():
+
+    # parse() takes str; the server must decode recv() bytes first. Bytes
+    # must fail loudly here, not parse into an empty or garbage dict.
+    handler = FixHandler()
+
+    with pytest.raises(TypeError, match="bytes-like object is required"):
+        handler.parse(b"35=D|55=BTCUSD|")
+
+
+def test_parse_rejects_none():
+
+    handler = FixHandler()
+
+    with pytest.raises(AttributeError, match="strip"):
+        handler.parse(None)
+
+
+def test_empty_delimiter_fails_loudly():
+
+    # A blank FIX delimiter is a config error; it must not silently treat the
+    # whole message as one field.
+    handler = FixHandler(delimiter="")
+
+    with pytest.raises(ValueError, match="empty separator"):
+        handler.parse("35=D")
