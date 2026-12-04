@@ -76,3 +76,13 @@ class TestSideValidation:
         validator = OrderValidator()
         with pytest.raises(ValidationError, match="invalid side"):
             validator.validate(_make_mock_order(side="sell"))
+
+
+# Regression: `price <= 0` is False for inf and NaN, so both used to pass.
+# inf reached validated_orders as the non-standard JSON token `Infinity`.
+@pytest.mark.parametrize("price", [float("inf"), float("nan")], ids=["inf", "nan"])
+def test_non_finite_price_raises(price):
+    validator = OrderValidator()
+
+    with pytest.raises(ValidationError, match="positive and finite"):
+        validator.validate(_make_event(price=price))

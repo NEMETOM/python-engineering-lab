@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+from kafka.errors import KafkaTimeoutError
+
 from order_service.producer import Producer
 from order_service.schemas import ValidatedOrderEvent
 
@@ -44,3 +47,26 @@ class TestProducerSend:
         producer = Producer()
         producer.send(_make_validated())
         assert mock_kafka.send.call_count == 1
+
+
+class TestProducerFailures:
+    @patch("order_service.producer.create_producer")
+    def test_unreachable_broker_fails_construction(self, mock_create_producer):
+        mock_create_producer.side_effect = KafkaTimeoutError(
+            "Unable to bootstrap from redpanda:9092"
+        )
+
+        with pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"):
+            Producer()
+
+    @patch("order_service.producer.create_producer")
+    def test_send_failure_propagates(self, mock_create_producer):
+        # Producer.send must not swallow broker errors: the caller decides
+        # what a failed publish means.
+        mock_create_producer.return_value.send.side_effect = KafkaTimeoutError(
+            "Failed to update metadata after 60.0 secs"
+        )
+        producer = Producer()
+
+        with pytest.raises(KafkaTimeoutError, match="Failed to update metadata"):
+            producer.send(_make_validated())
