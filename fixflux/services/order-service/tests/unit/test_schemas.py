@@ -113,3 +113,34 @@ class TestValidatedOrderEvent:
             ValidatedOrderEvent(
                 symbol="AAPL", side="BUY", price=100.0, quantity=10, timestamp=_now()
             )
+
+
+def _raw(**overrides):
+    defaults = {
+        "symbol": "AAPL",
+        "side": "BUY",
+        "price": 100.0,
+        "quantity": 10,
+        "timestamp": _now(),
+    }
+    return RawOrderEvent(**{**defaults, **overrides})
+
+
+class TestRawOrderEventTypeErrors:
+    @pytest.mark.parametrize(
+        ("field", "value", "error_type"),
+        [
+            ("quantity", 1.5, "int_from_float"),
+            ("quantity", "ten", "int_parsing"),
+            ("price", "abc", "float_parsing"),
+            ("side", "buy", "literal_error"),
+            ("timestamp", "yesterday", "datetime_from_date_parsing"),
+        ],
+    )
+    def test_wrong_type_is_rejected_not_coerced(self, field, value, error_type):
+        # A fractional quantity must not be silently truncated to an int, and
+        # a lowercase side must not slip past the BUY/SELL literal.
+        with pytest.raises(ValidationError, match=field) as exc_info:
+            _raw(**{field: value})
+
+        assert exc_info.value.errors()[0]["type"] == error_type
