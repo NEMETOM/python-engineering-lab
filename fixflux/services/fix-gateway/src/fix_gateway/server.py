@@ -44,35 +44,56 @@ class FixServer:
     def handle_connection(self, conn):
         sender = None
         conn.settimeout(self.heartbeat_timeout)
-        with conn:
-            while True:
-                try:
-                    data = conn.recv(settings.buffer_size)
-                except TimeoutError:
-                    # socket.timeout is TimeoutError as of Python 3.10. No bytes
-                    # arrived within heartbeat_timeout_seconds - only an actual
-                    # logged-on session can expire; a connection that never sent
-                    # Logon just keeps waiting (matches real FIX: the heartbeat
-                    # timer only starts once a session exists).
-                    if sender and self.session_manager.is_expired(
-                        sender, self.heartbeat_timeout
-                    ):
-                        logger.warning(f"session expired (heartbeat timeout) {sender}")
+        # try/finally rather than cleanup after the with block: anything that
+        # escapes the loop must not skip remove_session, or the session and the
+        # fix_sessions_active gauge leak.
+        try:
+            with conn:
+                while True:
+                    try:
+                        data = conn.recv(settings.buffer_size)
+                    except TimeoutError:
+                        # socket.timeout is TimeoutError as of Python 3.10. No bytes
+                        # arrived within heartbeat_timeout_seconds - only an actual
+                        # logged-on session can expire; a connection that never sent
+                        # Logon just keeps waiting (matches real FIX: the heartbeat
+                        # timer only starts once a session exists).
+                        if sender and self.session_manager.is_expired(
+                            sender, self.heartbeat_timeout
+                        ):
+                            logger.warning(
+                                f"session expired (heartbeat timeout) {sender}"
+                            )
+                            break
+                        continue
+                    except ConnectionError as exc:
+                        # Reset / broken pipe / abort: the client went away
+                        # mid-session. Routine on a network, so treat it as a
+                        # disconnect, not a crash of the single accept loop.
+                        logger.warning(f"connection lost {sender}: {exc}")
                         break
-                    continue
-                if not data:
-                    break
-                raw_message = data.decode()
-                logger.debug(f"received raw FIX {raw_message}")
-                fix_msg = self.fix_handler.parse(raw_message)
-                new_sender, logged_out = self.process_message(fix_msg)
-                sender = new_sender or sender
-                if logged_out:
-                    logger.info(f"logout processed, closing connection {sender}")
-                    break
-        if sender:
-            self.session_manager.remove_session(sender)
-            logger.info(f"client disconnected {sender}")
+                    if not data:
+                        break
+                    try:
+                        raw_message = data.decode()
+                    except UnicodeDecodeError as exc:
+                        # One bad message must not take the whole gateway down
+                        # (start() serves clients on one thread). Count it and
+                        # keep the session.
+                        fix_messages_parse_errors.inc()
+                        logger.warning(f"skipping non-UTF-8 message {sender}: {exc}")
+                        continue
+                    logger.debug(f"received raw FIX {raw_message}")
+                    fix_msg = self.fix_handler.parse(raw_message)
+                    new_sender, logged_out = self.process_message(fix_msg)
+                    sender = new_sender or sender
+                    if logged_out:
+                        logger.info(f"logout processed, closing connection {sender}")
+                        break
+        finally:
+            if sender:
+                self.session_manager.remove_session(sender)
+                logger.info(f"client disconnected {sender}")
 
     def process_message(self, fix_msg: dict) -> tuple[str | None, bool]:
         """Returns (sender_to_track, should_close_connection). Only Logon
