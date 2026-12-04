@@ -26,7 +26,9 @@ def _new_to_fill_latency_seconds(approved_at: str) -> float | None:
         return None
     try:
         return (datetime.now(UTC) - datetime.fromisoformat(approved_at)).total_seconds()
-    except ValueError:
+    # ValueError: unparseable. TypeError: no timezone, can't be subtracted from
+    # an aware now(). Either way skip the metric; it must never cost the Fill.
+    except (ValueError, TypeError):
         return None
 
 
