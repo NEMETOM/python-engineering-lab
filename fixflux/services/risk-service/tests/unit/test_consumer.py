@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+from kafka.errors import KafkaTimeoutError
+
 from risk_service.checker import RiskChecker
 from risk_service.consumer import _build_checker, handle_order, handle_trade, run
 from risk_service.position_store import PositionStore
@@ -283,3 +286,165 @@ class TestRun:
             with patch("risk_service.consumer.handle_trade") as mock_handle_trade:
                 run()
                 mock_handle_trade.assert_called_once()
+
+
+_BROKER_DOWN = KafkaTimeoutError("Failed to update metadata after 60.0 secs")
+
+
+def _msg(topic, value):
+    m = MagicMock()
+    m.topic = topic
+    m.value = value
+    return m
+
+
+class TestRunFailures:
+    def test_unreachable_broker_fails_startup(self):
+        # Fail fast: a risk-service without its input topics would look alive
+        # while no order ever got a decision.
+        with (
+            patch("risk_service.consumer.start_http_server"),
+            patch(
+                "risk_service.consumer.KafkaConsumer",
+                side_effect=KafkaTimeoutError("Unable to bootstrap from redpanda:9092"),
+            ),
+            patch("risk_service.consumer.RiskProducer") as mock_producer_cls,
+            pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
+        ):
+            run()
+
+        mock_producer_cls.assert_not_called()
+
+    def test_producer_construction_failure_fails_startup(self):
+        with (
+            patch("risk_service.consumer.start_http_server"),
+            patch("risk_service.consumer.KafkaConsumer", return_value=[]),
+            patch(
+                "risk_service.consumer.RiskProducer",
+                side_effect=KafkaTimeoutError("Unable to bootstrap from redpanda:9092"),
+            ),
+            pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
+        ):
+            run()
+
+    # Regression: extract_ctx(msg.value) ran on any value, so valid JSON that
+    # isn't an object raised AttributeError out of run() and stopped the
+    # service (and with it every in-memory position and open order).
+    @pytest.mark.parametrize("topic", ["validated_orders", "trades"])
+    @pytest.mark.parametrize(
+        "bad_value", [None, ["O1"], "O1"], ids=["null", "list", "string"]
+    )
+    def test_non_object_message_is_skipped_not_fatal(self, topic, bad_value):
+        with (
+            patch("risk_service.consumer.start_http_server"),
+            patch(
+                "risk_service.consumer.KafkaConsumer",
+                return_value=[_msg(topic, bad_value), _make_order_msg()],
+            ),
+            patch("risk_service.consumer.RiskProducer") as mock_producer_cls,
+        ):
+            run()
+
+        mock_producer_cls.return_value.approve.assert_called_once()
+
+
+class TestHandleOrderFailures:
+    # Regression: the open order was recorded before approve(), and a broad
+    # `except Exception` swallowed the broker error. The order was silently
+    # dropped AND left a phantom open order that was never sent to the
+    # matching engine, so never filled: one of the client's max_open_orders
+    # slots lost until restart.
+    def test_failed_approve_propagates_and_records_no_open_order(self):
+        producer = MagicMock()
+        producer.approve.side_effect = _BROKER_DOWN
+        store = PositionStore()
+
+        with pytest.raises(KafkaTimeoutError, match="Failed to update metadata"):
+            handle_order(_order_dict(), _checker(), store, {}, producer)
+
+        assert store.get_open_order_count("C1") == 0
+        producer.send_exec_report.assert_not_called()
+
+    def test_failed_reject_propagates_and_sends_no_exec_report(self):
+        # No Rejected exec report for a rejection that was never published.
+        producer = MagicMock()
+        producer.reject.side_effect = _BROKER_DOWN
+
+        with pytest.raises(KafkaTimeoutError, match="Failed to update metadata"):
+            handle_order(
+                _order_dict(), _checker(notional_limit=1), PositionStore(), {}, producer
+            )
+
+        producer.send_exec_report.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "bad_fields",
+        [{"side": "buy"}, {"price": "abc"}, {"quantity": 1.5}, {"order_id": None}],
+        ids=["lowercase-side", "non-numeric-price", "fractional-qty", "null-id"],
+    )
+    def test_malformed_order_is_contained_not_raised(self, bad_fields):
+        # Schema errors stay per-message: no decision, no exception out.
+        producer = MagicMock()
+
+        handle_order(
+            _order_dict(**bad_fields), _checker(), PositionStore(), {}, producer
+        )
+
+        producer.approve.assert_not_called()
+        producer.reject.assert_not_called()
+
+    # Regression: NaN compares False to every limit, so a NaN price passed
+    # notional and fat-finger and was APPROVED. Risk controls must fail closed.
+    @pytest.mark.parametrize(
+        "bad_fields",
+        [
+            {"price": float("nan")},
+            {"price": float("inf")},
+            {"price": 0.0},
+            {"quantity": 0},
+            {"quantity": -5},
+        ],
+        ids=["nan-price", "inf-price", "zero-price", "zero-qty", "negative-qty"],
+    )
+    def test_non_positive_or_non_finite_values_are_rejected(self, bad_fields):
+        producer = MagicMock()
+
+        handle_order(
+            _order_dict(**bad_fields),
+            _checker(),
+            PositionStore(),
+            {"AAPL": 100.0},
+            producer,
+        )
+
+        producer.approve.assert_not_called()
+        producer.reject.assert_called_once()
+        report = producer.send_exec_report.call_args[0][0]
+        assert report.exec_type == "8"
+
+
+class TestHandleTradeFailures:
+    # Regression: TradeEvent accepted any price/quantity. A NaN price landed in
+    # last_prices and disabled fat-finger for that symbol; a quantity <= 0
+    # GREW the open order in fill_order instead of filling it.
+    @pytest.mark.parametrize(
+        "bad_fields",
+        [
+            {"price": float("nan")},
+            {"price": float("inf")},
+            {"price": 0.0},
+            {"quantity": 0},
+            {"quantity": -5},
+        ],
+        ids=["nan-price", "inf-price", "zero-price", "zero-qty", "negative-qty"],
+    )
+    def test_bad_trade_changes_nothing(self, bad_fields):
+        store = PositionStore()
+        store.record_open_order("O-BUY", "C1", "AAPL", "BUY", 10)
+        last_prices: dict = {}
+
+        handle_trade(_trade_dict(**bad_fields), store, last_prices)  # must not raise
+
+        assert last_prices == {}
+        assert store.get_net_position("C1", "AAPL") == 0
+        assert store.get_open_order_count("C1") == 1

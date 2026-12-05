@@ -128,3 +128,34 @@ class TestRejectedOrderEvent:
         )
         assert event.reason == "notional exceeded"
         assert event.client_id == "FIRM_A"
+
+
+def _trade(**overrides):
+    defaults = {
+        "trade_id": "T1",
+        "symbol": "AAPL",
+        "buy_order_id": "B1",
+        "sell_order_id": "S1",
+        "price": 100.0,
+        "quantity": 10,
+    }
+    return TradeEvent(**{**defaults, **overrides})
+
+
+class TestTradeEventConstraints:
+    @pytest.mark.parametrize(
+        ("field", "value", "error_type"),
+        [
+            ("price", float("nan"), "finite_number"),
+            ("price", float("inf"), "finite_number"),
+            ("price", 0.0, "greater_than"),
+            ("quantity", 0, "greater_than"),
+            ("quantity", -5, "greater_than"),
+            ("quantity", 1.5, "int_from_float"),
+        ],
+    )
+    def test_bad_value_is_rejected(self, field, value, error_type):
+        with pytest.raises(ValidationError, match=field) as exc_info:
+            _trade(**{field: value})
+
+        assert exc_info.value.errors()[0]["type"] == error_type

@@ -3,6 +3,7 @@ from datetime import UTC, datetime
 
 from kafka import KafkaConsumer
 from prometheus_client import start_http_server
+from pydantic import ValidationError
 
 from risk_service import config
 from risk_service.checker import RiskChecker
@@ -57,6 +58,13 @@ def handle_order(
         notional = float(order.price) * int(order.quantity)
         last_price = last_prices.get(order.symbol, 0.0)
         if decision.approved:
+            # consumed by matching-engine to compute New->Fill exec-report latency
+            value["approved_at"] = datetime.now(UTC).isoformat()
+            producer.approve(value)
+            # Only after approve() succeeded: recording first left a phantom
+            # open order behind when the publish failed - never sent to the
+            # matching engine, so never filled, holding one of the client's
+            # max_open_orders slots for good.
             store.record_open_order(
                 order.order_id,
                 order.client_id,
@@ -64,9 +72,6 @@ def handle_order(
                 order.side,
                 order.quantity,
             )
-            # consumed by matching-engine to compute New->Fill exec-report latency
-            value["approved_at"] = datetime.now(UTC).isoformat()
-            producer.approve(value)
             logger.info(
                 f"pre_trade_decision | order={order.order_id} client={order.client_id}"
                 f" symbol={order.symbol} side={order.side} qty={order.quantity}"
@@ -132,7 +137,10 @@ def handle_order(
                 logger.warning(
                     f"failed to emit exec report (Rejected) for order {order.order_id}: {exc}"
                 )
-    except Exception as e:  # noqa: BLE001
+    # Only a malformed order is contained here. Broker failures from
+    # approve()/reject() propagate: swallowing them (as a broad `except
+    # Exception` once did) silently dropped orders with no decision sent.
+    except ValidationError as e:
         logger.error(f"error processing order: {e}")
 
 
@@ -156,6 +164,11 @@ def run() -> None:
     logger.info("risk-service started")
 
     for msg in consumer:
+        # Valid JSON that isn't an object (null, a list) used to raise
+        # AttributeError in extract_ctx and stop the service.
+        if not isinstance(msg.value, dict):
+            logger.warning(f"skipping non-object message on {msg.topic}")
+            continue
         ctx = extract_ctx(msg.value)
         span_name = f"risk-service.{msg.topic}"
         with _tracer.start_as_current_span(span_name, context=ctx) as span:
