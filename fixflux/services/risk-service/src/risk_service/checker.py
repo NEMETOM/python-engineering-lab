@@ -1,3 +1,5 @@
+import math
+
 from risk_service.models import RiskDecision, ValidatedOrder
 from risk_service.position_store import PositionStore
 
@@ -16,6 +18,21 @@ class RiskChecker:
         self.gross_position_limit = gross_position_limit
         self.net_position_limit = net_position_limit
         self.max_open_orders = max_open_orders
+
+    def check_order_values(self, order: ValidatedOrder) -> RiskDecision:
+        """Fail closed on prices/quantities no other check can judge. NaN
+        compares False to everything, so without this a NaN price passed
+        notional and fat-finger and was approved."""
+        if not math.isfinite(order.price) or order.price <= 0:
+            return RiskDecision(
+                approved=False,
+                reason=f"price {order.price} is not a positive finite number",
+            )
+        if order.quantity <= 0:
+            return RiskDecision(
+                approved=False, reason=f"quantity {order.quantity} is not positive"
+            )
+        return RiskDecision(approved=True)
 
     def check_notional(self, order: ValidatedOrder) -> RiskDecision:
         notional = order.price * order.quantity
@@ -77,6 +94,7 @@ class RiskChecker:
     ) -> RiskDecision:
         last_price = last_prices.get(order.symbol, 0.0)
         for check in (
+            lambda: self.check_order_values(order),
             lambda: self.check_notional(order),
             lambda: self.check_fat_finger(order, last_price),
             lambda: self.check_position(order, store),

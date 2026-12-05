@@ -1,5 +1,7 @@
 from datetime import UTC, datetime
 
+import pytest
+
 from risk_service.checker import RiskChecker
 from risk_service.models import ValidatedOrder
 from risk_service.position_store import PositionStore
@@ -233,3 +235,34 @@ class TestCheckAll:
             _order(symbol="BTCUSD", price=99_999.0), self.store, {}
         )
         assert d.approved
+
+
+class TestOrderValuesCheck:
+    @pytest.mark.parametrize(
+        ("fields", "reason"),
+        [
+            ({"price": float("nan")}, "price nan is not a positive finite number"),
+            ({"price": float("inf")}, "price inf is not a positive finite number"),
+            ({"price": -1.0}, "price -1.0 is not a positive finite number"),
+            ({"quantity": 0}, "quantity 0 is not positive"),
+        ],
+        ids=["nan", "inf", "negative-price", "zero-qty"],
+    )
+    def test_bad_values_are_rejected_with_reason(self, fields, reason):
+        d = _checker().check_order_values(_order(**fields))
+
+        assert not d.approved
+        assert d.reason == reason
+
+    def test_normal_order_passes(self):
+        assert _checker().check_order_values(_order()).approved
+
+    def test_nan_price_is_rejected_by_check_all_before_other_checks(self):
+        # The bug: NaN slipped past notional (nan > limit is False) and
+        # fat-finger (nan > pct is False), so check_all approved it.
+        d = _checker().check_all(
+            _order(price=float("nan")), PositionStore(), {"AAPL": 100.0}
+        )
+
+        assert not d.approved
+        assert "not a positive finite number" in d.reason

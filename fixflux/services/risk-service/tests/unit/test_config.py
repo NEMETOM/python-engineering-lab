@@ -1,5 +1,8 @@
 import importlib
 import os
+from unittest.mock import patch
+
+import pytest
 
 
 class TestDefaults:
@@ -103,3 +106,29 @@ class TestEnvOverride:
 
             importlib.reload(cfg)
             assert cfg.NOTIONAL_LIMIT == 500_000.0
+
+
+class TestBadEnv:
+    @pytest.mark.parametrize(
+        ("var", "value"),
+        [
+            ("RISK_NOTIONAL_LIMIT", "1m"),
+            ("RISK_FAT_FINGER_PCT", "10%"),
+            ("RISK_GROSS_POSITION_LIMIT", "10k"),
+            ("RISK_NET_POSITION_LIMIT", "5000.5"),
+            ("RISK_MAX_OPEN_ORDERS", "ten"),
+        ],
+    )
+    def test_unparseable_limit_fails_at_import(self, var, value):
+        # A typo in a risk limit must stop the service at startup, never run
+        # it with a default the operator didn't choose.
+        import risk_service.config as cfg
+
+        try:
+            with (
+                patch.dict(os.environ, {var: value}),
+                pytest.raises(ValueError, match=value),
+            ):
+                importlib.reload(cfg)
+        finally:
+            importlib.reload(cfg)  # restore defaults for later tests

@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from kafka.errors import KafkaTimeoutError
 
 from risk_service.producer import RiskProducer
 from shared.schemas.execution_report_event import ExecutionReportEvent
@@ -125,3 +126,46 @@ class TestSendExecReport:
             mock_metric.labels.assert_called_once_with(
                 exec_type="8", service="risk-service"
             )
+
+
+class TestProducerFailures:
+    @pytest.mark.parametrize(
+        "factory", ["create_producer", "create_exec_report_producer"]
+    )
+    def test_unreachable_broker_fails_construction(self, factory):
+        with (
+            patch("risk_service.producer.create_producer"),
+            patch("risk_service.producer.create_exec_report_producer"),
+            patch(
+                f"risk_service.producer.{factory}",
+                side_effect=KafkaTimeoutError("Unable to bootstrap from redpanda:9092"),
+            ),
+            pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
+        ):
+            RiskProducer()
+
+    @pytest.mark.parametrize("method", ["approve", "reject"])
+    def test_decision_publish_failure_propagates(
+        self, producer, mock_kafka_producer, method
+    ):
+        # The consumer relies on this to avoid recording an open order (or
+        # sending an exec report) for a decision that never left the service.
+        mock_kafka_producer.send.side_effect = KafkaTimeoutError("buffer full")
+
+        with pytest.raises(KafkaTimeoutError, match="buffer full"):
+            getattr(producer, method)({"order_id": "O1"})
+
+    def test_exec_report_failure_propagates_and_is_not_counted(
+        self, producer, mock_exec_kafka_producer
+    ):
+        # Swallowing is the caller's choice (handle_order does, best effort);
+        # the producer itself must not count a report it failed to send.
+        mock_exec_kafka_producer.send.side_effect = KafkaTimeoutError("buffer full")
+
+        with (
+            patch("risk_service.producer.exec_reports_emitted") as mock_metric,
+            pytest.raises(KafkaTimeoutError, match="buffer full"),
+        ):
+            producer.send_exec_report(_make_report())
+
+        mock_metric.labels.assert_not_called()
