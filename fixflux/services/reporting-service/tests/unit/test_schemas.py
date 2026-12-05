@@ -103,3 +103,59 @@ class TestTradeEvent:
     def test_rejects_non_positive_price_or_quantity(self, field, value):
         with pytest.raises(ValidationError):
             TradeEvent(**_make_trade_payload(**{field: value}))
+
+
+def _trade(**overrides):
+    defaults = {
+        "trade_id": "T1",
+        "symbol": "AAPL",
+        "buy_order_id": "B1",
+        "sell_order_id": "S1",
+        "price": 175.5,
+        "quantity": 100,
+    }
+    return TradeEvent(**{**defaults, **overrides})
+
+
+class TestTradeEventRejects:
+    @pytest.mark.parametrize(
+        ("field", "value", "error_type"),
+        [
+            # Regression: gt=0 alone let inf through.
+            ("price", float("inf"), "finite_number"),
+            ("price", float("nan"), "finite_number"),
+            ("price", 0.0, "greater_than"),
+            ("quantity", 0, "greater_than"),
+            ("quantity", 1.5, "int_from_float"),
+            ("timestamp", "yesterday", "datetime_from_date_parsing"),
+        ],
+    )
+    def test_bad_value_is_rejected(self, field, value, error_type):
+        with pytest.raises(ValidationError, match=field) as exc_info:
+            _trade(**{field: value})
+
+        assert exc_info.value.errors()[0]["type"] == error_type
+
+
+class TestRegulatoryTradeReportRejects:
+    @pytest.mark.parametrize(
+        ("field", "value", "error_type"),
+        [
+            ("buyer_lei", "506700GE1G29325QX364", "value_error"),  # bad check digits
+            ("seller_lei", "TOO-SHORT", "value_error"),
+            ("buyer_trading_capacity", "DEALER", "literal_error"),
+            ("cfi_code", "ESVUF", "string_pattern_mismatch"),
+            ("status", "PENDING", "literal_error"),
+        ],
+    )
+    def test_invalid_field_is_rejected(self, field, value, error_type):
+        with pytest.raises(ValidationError, match=field) as exc_info:
+            _make_report(**{field: value})
+
+        assert exc_info.value.errors()[0]["type"] == error_type
+
+    def test_reportable_with_missing_fields_names_them_all(self):
+        with pytest.raises(
+            ValidationError, match="REPORTABLE report missing buyer_lei, cfi_code"
+        ):
+            _make_report(buyer_lei=None, cfi_code=None)

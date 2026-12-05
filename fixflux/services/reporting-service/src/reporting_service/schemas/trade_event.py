@@ -10,7 +10,10 @@ class TradeEvent(BaseModel):
     symbol: str
     buy_order_id: str
     sell_order_id: str
-    price: float = Field(gt=0)
+    # allow_inf_nan=False: gt=0 alone lets inf through, and an inf price
+    # stored as REPORTABLE made the public feed's JSON response fail (500)
+    # for every page that included it.
+    price: float = Field(gt=0, allow_inf_nan=False)
     quantity: int = Field(gt=0)
     buy_client_id: str = "UNKNOWN"
     sell_client_id: str = "UNKNOWN"
