@@ -62,6 +62,11 @@ def handle(
     repo: ReportRepository,
     sleep: Callable[[float], None] = time.sleep,
 ) -> None:
+    # Valid JSON that isn't an object (null, a list) used to raise
+    # AttributeError in extract_ctx and stop the service.
+    if not isinstance(value, dict):
+        logger.error(f"failed to report trade {value!r} reason=not a JSON object")
+        return
     ctx = extract_ctx(value)
     with _tracer.start_as_current_span(
         "reporting-service.process", context=ctx

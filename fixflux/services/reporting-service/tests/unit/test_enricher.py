@@ -168,3 +168,83 @@ class TestReplayAliases:
         trade = _make_trade(buy_client_id="RPL-ab12cd34-BUYER")
         report = _make_enricher(alias_pattern="").enrich(trade)
         assert report.status == "INCOMPLETE"
+
+
+def _with_participant(name, **fields):
+    data = _make_reference_data()
+    data["participants"][name] = {**data["participants"][name], **fields}
+    return data
+
+
+def _with_instrument(symbol, **fields):
+    data = _make_reference_data()
+    data["instruments"][symbol] = {**data["instruments"][symbol], **fields}
+    return data
+
+
+class TestInvalidReferenceData:
+    # Regression: a malformed value in reference_data.yaml failed
+    # RegulatoryTradeReport validation inside enrich(), and handle() dropped
+    # the report - silently losing the regulatory record of every trade for
+    # that client or instrument. It must come back INCOMPLETE instead.
+    @pytest.mark.parametrize(
+        ("data", "field", "reason"),
+        [
+            (
+                _with_participant("BUYER", lei="BADLEI"),
+                "buyer_lei",
+                "invalid LEI for buyer BUYER: 'BADLEI'",
+            ),
+            (
+                _with_participant("SELLER", lei=12345),
+                "seller_lei",
+                "invalid LEI for seller SELLER: 12345",
+            ),
+            (
+                _with_participant("BUYER", trading_capacity="DEALER"),
+                "buyer_trading_capacity",
+                "invalid trading capacity for buyer BUYER: 'DEALER'",
+            ),
+            (
+                _with_instrument("AAPL", cfi_code="esvufr"),
+                "cfi_code",
+                "invalid CFI code for AAPL: 'esvufr'",
+            ),
+        ],
+        ids=["bad-lei", "non-string-lei", "bad-capacity", "lowercase-cfi"],
+    )
+    def test_invalid_value_makes_report_incomplete_not_fail(self, data, field, reason):
+        report = _make_enricher(data).enrich(_make_trade())
+
+        assert report.status == "INCOMPLETE"
+        assert report.status_reason == reason
+        assert getattr(report, field) is None  # never stored as given
+
+    @pytest.mark.parametrize(
+        ("data", "missing"),
+        [
+            (_with_participant("BUYER", lei=None), "buyer_lei"),
+            (
+                _with_participant("SELLER", trading_capacity=None),
+                "seller_trading_capacity",
+            ),
+            (_with_instrument("AAPL", currency=None), "price_currency"),
+            (_with_instrument("AAPL", cfi_code=None), "cfi_code"),
+        ],
+    )
+    def test_entry_without_a_required_field_is_incomplete(self, data, missing):
+        # Before: the entry existed, so nothing was flagged, the report was
+        # labelled REPORTABLE and then rejected by the model - and dropped.
+        report = _make_enricher(data).enrich(_make_trade())
+
+        assert report.status == "INCOMPLETE"
+        assert report.status_reason == f"reference data missing {missing}"
+
+    def test_invalid_value_on_out_of_scope_trade_stays_not_reportable(self):
+        data = _make_reference_data()
+        data["participants"]["BUYER"]["lei"] = "BADLEI"
+
+        report = _make_enricher(data).enrich(_make_trade(symbol="EURUSD"))
+
+        assert report.status == "NOT_REPORTABLE"
+        assert report.buyer_lei is None

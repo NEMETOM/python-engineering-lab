@@ -64,4 +64,12 @@ def load_reference_data(path: Path | None = None) -> dict:
     else:
         data_path = _SOURCE_DEFAULT
     with open(data_path) as f:
-        return yaml.safe_load(f)
+        data = yaml.safe_load(f)
+    # An empty file loads as None, a list as a list; both used to fail later
+    # with an obscure AttributeError inside ReportEnricher.
+    if not isinstance(data, dict):
+        raise TypeError(
+            f"reference data {data_path} must be a mapping with participants "
+            f"and instruments, got {type(data).__name__}"
+        )
+    return data

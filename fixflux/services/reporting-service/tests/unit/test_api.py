@@ -8,6 +8,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy.exc import OperationalError
 
 from reporting_service.api import main
+from reporting_service.api.main import FeedUnavailable
 from reporting_service.feed import FEED_COLUMNS
 
 TRADE = {
@@ -150,3 +151,31 @@ class TestUnavailable:
             <= 3
         )
         assert feed.engine is create.return_value
+
+
+class TestFailureModes:
+    def test_get_feed_without_a_dsn_raises_feed_unavailable(self):
+        main.get_feed.cache_clear()
+        try:
+            with (
+                patch.object(main.config, "FEED_DATABASE_URL", None),
+                pytest.raises(FeedUnavailable, match="PUBLIC_FEED_DATABASE_URL"),
+            ):
+                main.get_feed()
+        finally:
+            main.get_feed.cache_clear()
+
+    def test_a_code_bug_is_not_disguised_as_a_503(self, feed):
+        # Only database errors mean "temporarily unavailable". Anything else
+        # is a bug and must surface (500), not be retried forever by clients.
+        feed.fetch.side_effect = RuntimeError("boom")
+
+        with pytest.raises(RuntimeError, match="boom"):
+            TestClient(main.app).get("/post-trade")
+
+    def test_naive_since_is_a_422_before_the_database(self, client, feed):
+        response = client.get("/post-trade?since=2026-11-22T10:00:00")
+
+        assert response.status_code == 422
+        assert "timezone" in response.json()["detail"]
+        feed.fetch.assert_not_called()

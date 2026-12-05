@@ -2,7 +2,8 @@ from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
 import pytest
-from sqlalchemy.exc import OperationalError
+from kafka.errors import KafkaTimeoutError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from reporting_service import consumer
 from reporting_service.consumer import handle, save_with_retry
@@ -195,3 +196,131 @@ class TestRun:
             "grafana_reader": "g-pw",
             "public_feed_reader": "f-pw",
         }
+
+
+class TestHandleFailures:
+    # Regression: extract_ctx(value) ran before any guard, so valid JSON
+    # that isn't an object raised AttributeError out of run() and stopped
+    # regulatory reporting for every later trade.
+    @pytest.mark.parametrize(
+        "value", [None, ["T1"], "T1"], ids=["null", "list", "string"]
+    )
+    def test_non_object_message_is_skipped_not_fatal(self, value):
+        repo = MagicMock()
+
+        handle(value, _make_enricher(), repo)  # must not raise
+
+        repo.save.assert_not_called()
+
+    @pytest.mark.parametrize(
+        "price", [float("inf"), float("nan"), 0.0], ids=["inf", "nan", "zero"]
+    )
+    def test_non_finite_or_zero_price_is_never_stored(self, price):
+        # An inf price stored as REPORTABLE broke the public feed's JSON (500).
+        repo = MagicMock()
+
+        handle(_make_payload(price=price), _make_enricher(), repo)
+
+        repo.save.assert_not_called()
+
+    def test_invalid_reference_data_still_stores_an_incomplete_report(self):
+        # End to end through handle(): the record is written, not dropped.
+        enricher = ReportEnricher(
+            {
+                "participants": {"B": {"lei": "BADLEI", "trading_capacity": "DEAL"}},
+                "instruments": {
+                    "EURUSD": {
+                        "mifid_in_scope": True,
+                        "currency": "USD",
+                        "cfi_code": "IFXXXP",
+                    }
+                },
+            },
+            clock=lambda: NOW,
+        )
+        repo = MagicMock()
+        repo.save.return_value = True
+
+        handle(_make_payload(), enricher, repo)
+
+        report = repo.save.call_args[0][0]
+        assert report.status == "INCOMPLETE"
+        assert "invalid LEI for buyer B: 'BADLEI'" in report.status_reason
+
+
+class TestSaveWithRetryFailures:
+    @pytest.mark.parametrize(
+        "error",
+        [
+            IntegrityError("INSERT", {}, Exception("null value in column")),
+            ValueError("bad data"),
+        ],
+        ids=["integrity", "value"],
+    )
+    def test_non_connection_error_propagates_without_retry(self, error):
+        # Retrying can't fix a data problem; it must reach the caller at once,
+        # not loop forever behind a "database unavailable" warning.
+        repo = MagicMock()
+        repo.save.side_effect = error
+        sleep = MagicMock()
+
+        with pytest.raises(type(error)):
+            save_with_retry(repo, MagicMock(), sleep=sleep)
+
+        repo.save.assert_called_once()
+        sleep.assert_not_called()
+
+    def test_connection_error_is_retried_not_raised(self):
+        repo = MagicMock()
+        repo.save.side_effect = [_db_down(), True]
+
+        assert save_with_retry(repo, MagicMock(), sleep=MagicMock()) is True
+
+
+class TestRunStartupFailures:
+    @pytest.fixture(autouse=True)
+    def no_metrics_server(self):
+        with patch.object(consumer, "start_http_server"):
+            yield
+
+    def test_database_down_at_startup_fails_fast(self):
+        # Views and reader roles can't be set up: refuse to start rather than
+        # consume trades that can't be stored.
+        with (
+            patch.object(consumer, "ensure_public_view", side_effect=_db_down()),
+            patch.object(consumer, "create_consumer") as create_consumer,
+            pytest.raises(OperationalError, match="connection refused"),
+        ):
+            consumer.run()
+
+        create_consumer.assert_not_called()
+
+    def test_missing_reference_data_fails_fast(self):
+        with (
+            patch.object(consumer, "ensure_public_view", return_value=[]),
+            patch.object(consumer, "ensure_restricted_view", return_value=False),
+            patch.object(
+                consumer.config,
+                "load_reference_data",
+                side_effect=FileNotFoundError("reference_data.yaml"),
+            ),
+            patch.object(consumer, "create_consumer") as create_consumer,
+            pytest.raises(FileNotFoundError, match="reference_data.yaml"),
+        ):
+            consumer.run()
+
+        create_consumer.assert_not_called()
+
+    def test_unreachable_broker_fails_startup(self):
+        with (
+            patch.object(consumer, "ensure_public_view", return_value=[]),
+            patch.object(consumer, "ensure_restricted_view", return_value=False),
+            patch.object(consumer, "ReportRepository"),
+            patch.object(
+                consumer,
+                "create_consumer",
+                side_effect=KafkaTimeoutError("Unable to bootstrap from redpanda:9092"),
+            ),
+            pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
+        ):
+            consumer.run()
