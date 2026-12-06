@@ -113,3 +113,39 @@ class TestInvalidFieldTypes:
     def test_invalid_timestamp_raises(self):
         with pytest.raises(ValidationError):
             _make_event(timestamp="not-a-date")
+
+
+def _event(**overrides):
+    defaults = {
+        "trade_id": "T1",
+        "symbol": "AAPL",
+        "buy_order_id": "B1",
+        "sell_order_id": "S1",
+        "price": 150.0,
+        "quantity": 10,
+    }
+    return TradeEvent(**{**defaults, **overrides})
+
+
+class TestTradeEventBounds:
+    # Regression: any price and quantity were accepted, including inf (which
+    # then broke GET /trades) and values too large for the database column.
+    @pytest.mark.parametrize(
+        ("field", "value", "error_type"),
+        [
+            ("price", float("inf"), "finite_number"),
+            ("price", float("nan"), "finite_number"),
+            ("price", 0.0, "greater_than"),
+            ("price", -1.0, "greater_than"),
+            ("quantity", 0, "greater_than"),
+            ("quantity", 2**63, "less_than_equal"),
+        ],
+    )
+    def test_out_of_range_value_is_rejected(self, field, value, error_type):
+        with pytest.raises(ValidationError, match=field) as exc_info:
+            _event(**{field: value})
+
+        assert exc_info.value.errors()[0]["type"] == error_type
+
+    def test_largest_bigint_quantity_is_accepted(self):
+        assert _event(quantity=2**63 - 1).quantity == 2**63 - 1

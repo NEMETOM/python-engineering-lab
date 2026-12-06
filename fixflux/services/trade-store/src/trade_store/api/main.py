@@ -1,12 +1,18 @@
 import time
 
 from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
 from prometheus_client import make_asgi_app
+from sqlalchemy.exc import SQLAlchemyError
 from starlette.middleware.base import BaseHTTPMiddleware
 
 from shared.infrastructure.db import Base, engine
 from shared.observability.metrics import api_request_latency, api_requests
 from trade_store.api.routes import router
+from trade_store.migrations import run_migrations
+from trade_store.utils.logger import get_logger
+
+logger = get_logger(__name__)
 
 
 class _PrometheusMiddleware(BaseHTTPMiddleware):
@@ -39,7 +45,21 @@ def create_app():
 
     Base.metadata.create_all(bind=engine)
 
+    if applied := run_migrations(engine):
+
+        logger.warning(f"schema migrations applied: {applied}")
+
     app.include_router(router)
+
+    @app.exception_handler(SQLAlchemyError)
+    async def _database_unavailable(request: Request, exc: SQLAlchemyError):
+        # The database, not the request, is the problem: 503 tells clients to
+        # retry. It used to be an unhandled 500. No details: they can carry
+        # connection strings.
+        logger.error(f"database error on {request.url.path}: {exc}")
+        return JSONResponse(
+            status_code=503, content={"detail": "trade store temporarily unavailable"}
+        )
 
     app.add_middleware(_PrometheusMiddleware)
 

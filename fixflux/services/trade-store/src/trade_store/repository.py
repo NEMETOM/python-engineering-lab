@@ -1,10 +1,18 @@
+from sqlalchemy.exc import IntegrityError
+
 from shared.infrastructure.db import SessionLocal
 from trade_store.models import TradeModel
 
 
 class TradeRepository:
 
-    def save(self, trade_event):
+    def save(self, trade_event) -> bool:
+        """Store the trade. Returns False if it was already stored.
+
+        Kafka delivers at least once, so a redelivered trade is expected, not
+        an error: its primary-key conflict is absorbed here. It used to reach
+        the consumer as "failed to store trade".
+        """
 
         session = SessionLocal()
 
@@ -21,7 +29,15 @@ class TradeRepository:
             )
 
             session.add(trade)
-            session.commit()
+            try:
+                session.commit()
+            except IntegrityError:
+                session.rollback()
+                # trade_id is the only constraint, but check rather than assume.
+                if session.get(TradeModel, trade_event.trade_id) is None:
+                    raise
+                return False
+            return True
 
         finally:
             session.close()
@@ -63,5 +79,6 @@ class TradeRepository:
             "symbol": trade.symbol,
             "price": trade.price,
             "quantity": trade.quantity,
-            "timestamp": trade.timestamp.isoformat(),
+            # The column is nullable; a NULL used to raise AttributeError (500).
+            "timestamp": trade.timestamp.isoformat() if trade.timestamp else None,
         }

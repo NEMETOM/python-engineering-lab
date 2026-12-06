@@ -1,6 +1,8 @@
 from unittest.mock import patch
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.exc import OperationalError
 
 from shared.observability.metrics import api_request_latency, api_requests
 from trade_store.api.main import app
@@ -162,3 +164,56 @@ class TestWrongMethods:
     def test_post_health_returns_405(self):
         response = client.post("/health")
         assert response.status_code == 405
+
+
+def _db_down():
+    return OperationalError("SELECT", {}, Exception("password authentication failed"))
+
+
+class TestDatabaseUnavailable:
+    # Regression: a database error was an unhandled 500. 503 tells clients
+    # the store is down, not that their request was wrong.
+    @pytest.mark.parametrize(
+        ("path", "method"),
+        [("/trades", "get_all"), ("/trades/T1", "get_by_id")],
+    )
+    def test_database_error_is_a_503_without_details(self, path, method):
+        with patch(f"trade_store.api.routes.repo.{method}", side_effect=_db_down()):
+            response = client.get(path)
+
+        assert response.status_code == 503
+        assert response.json() == {"detail": "trade store temporarily unavailable"}
+        assert "password" not in response.text
+
+    def test_503_is_counted_for_the_5xx_alert(self):
+        # TradeStore5xxRateHigh and the SLO rules count status_code 5xx.
+        with patch("trade_store.api.routes.repo.get_all", side_effect=_db_down()):
+            client.get("/trades")
+
+        assert "503" in _label_values(api_requests, "status_code")
+
+    def test_a_code_bug_is_not_disguised_as_a_503(self):
+        with (
+            patch(
+                "trade_store.api.routes.repo.get_all", side_effect=RuntimeError("boom")
+            ),
+            pytest.raises(RuntimeError, match="boom"),
+        ):
+            TestClient(client.app).get("/trades")
+
+
+class TestStartupMigrations:
+    @pytest.mark.parametrize(
+        ("applied", "logged"), [(["trades.quantity -> BIGINT"], True), ([], False)]
+    )
+    def test_create_app_runs_migrations_and_logs_changes(self, applied, logged):
+        from trade_store.api import main
+
+        with (
+            patch.object(main, "run_migrations", return_value=applied) as migrate,
+            patch.object(main, "logger") as log,
+        ):
+            main.create_app()
+
+        migrate.assert_called_once_with(main.engine)
+        assert log.warning.called is logged

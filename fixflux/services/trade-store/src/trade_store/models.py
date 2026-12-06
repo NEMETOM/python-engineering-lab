@@ -1,4 +1,4 @@
-from sqlalchemy import Column, DateTime, Float, Integer, String
+from sqlalchemy import BigInteger, Column, DateTime, Float, String
 
 from shared.infrastructure.db import Base
 
@@ -17,6 +17,8 @@ class TradeModel(Base):
 
     price = Column(Float)
 
-    quantity = Column(Integer)
+    # BIGINT: Postgres INTEGER stops at 2,147,483,647 and a larger quantity
+    # failed the INSERT. Existing tables: see migrations.py.
+    quantity = Column(BigInteger)
 
     timestamp = Column(DateTime)
