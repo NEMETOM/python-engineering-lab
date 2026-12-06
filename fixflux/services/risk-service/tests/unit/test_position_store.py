@@ -87,3 +87,36 @@ class TestPositionTracking:
     def test_fill_without_record_does_not_corrupt_position(self):
         self.store.fill_order("GHOST")
         assert self.store.get_net_position("C1", "AAPL") == 0
+
+
+class TestExposureQueries:
+    def setup_method(self):
+        self.store = PositionStore()
+
+    def test_open_quantity_filters_by_client_symbol_and_side(self):
+        self.store.record_open_order("O-1", "C1", "AAPL", "BUY", 100)
+        self.store.record_open_order("O-2", "C1", "AAPL", "BUY", 50)
+        self.store.record_open_order("O-3", "C1", "AAPL", "SELL", 70)
+        self.store.record_open_order("O-4", "C1", "MSFT", "BUY", 30)
+        self.store.record_open_order("O-5", "C2", "AAPL", "BUY", 20)
+
+        assert self.store.get_open_quantity("C1", "AAPL", "BUY") == 150
+        assert self.store.get_open_quantity("C1", "AAPL", "SELL") == 70
+
+    def test_partial_fill_reduces_open_quantity(self):
+        self.store.record_open_order("O-1", "C1", "AAPL", "BUY", 100)
+        self.store.fill_order("O-1", 40)
+
+        assert self.store.get_open_quantity("C1", "AAPL", "BUY") == 60
+
+    def test_symbols_include_filled_and_resting_but_not_flat(self):
+        self.store.record_open_order("O-1", "C1", "AAPL", "BUY", 100)
+        self.store.fill_order("O-1")
+        self.store.record_open_order("O-2", "C1", "MSFT", "SELL", 10)
+        self.store.record_open_order("O-3", "C1", "TSLA", "BUY", 10)
+        self.store.record_open_order("O-4", "C1", "TSLA", "SELL", 10)
+        self.store.fill_order("O-3")
+        self.store.fill_order("O-4")  # TSLA back to flat, nothing open
+        self.store.get_net_position("C1", "NVDA")  # a lookup must not add it
+
+        assert self.store.get_symbols("C1") == {"AAPL", "MSFT"}

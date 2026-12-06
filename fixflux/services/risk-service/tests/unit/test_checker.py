@@ -266,3 +266,108 @@ class TestOrderValuesCheck:
 
         assert not d.approved
         assert "not a positive finite number" in d.reason
+
+
+class TestWorstCaseExposure:
+    """Positions are checked as if every open order fills (default limits:
+    gross 10,000 across all symbols, net 5,000 per symbol)."""
+
+    def setup_method(self):
+        self.store = PositionStore()
+
+    def _open(self, order_id, side, qty, symbol="AAPL", client="C1"):
+        self.store.record_open_order(order_id, client, symbol, side, qty)
+
+    # Regression: only filled trades counted, so stacked open orders could
+    # take a client far past the net limit.
+    def test_open_orders_count_towards_the_net_limit(self):
+        self._open("O-1", "BUY", 4_999)
+
+        d = _checker().check_position(_order(side="BUY", quantity=2), self.store)
+
+        assert not d.approved
+        assert d.reason == "net position 5001 would exceed limit 5000"
+
+    def test_second_of_ten_stacked_orders_is_rejected(self):
+        checker = _checker()
+        decisions = []
+        for i in range(10):
+            order = _order(order_id=f"O-{i}", side="BUY", quantity=4_999)
+            d = checker.check_position(order, self.store)
+            decisions.append(d.approved)
+            if d.approved:
+                self._open(order.order_id, "BUY", order.quantity)
+
+        assert decisions == [True] + [False] * 9
+
+    def test_open_orders_on_the_other_side_do_not_block(self):
+        # A resting SELL can only reduce a long; it must not eat BUY headroom.
+        self._open("O-1", "SELL", 4_000)
+
+        d = _checker().check_position(_order(side="BUY", quantity=5_000), self.store)
+
+        assert d.approved
+
+    @pytest.mark.parametrize("filled", [None, 1_000], ids=["fully", "partly"])
+    def test_a_fill_does_not_change_the_worst_case(self, filled):
+        # Open quantity moves into the filled position; exposure is the same.
+        self._open("O-1", "BUY", 3_000)
+        checker = _checker()
+        before = checker.check_position(_order(quantity=2_001), self.store)
+
+        self.store.fill_order("O-1", filled)
+        after = checker.check_position(_order(quantity=2_001), self.store)
+
+        assert (
+            before.reason
+            == after.reason
+            == ("net position 5001 would exceed limit 5000")
+        )
+
+    def test_gross_sums_every_symbol(self):
+        self._open("O-1", "BUY", 4_000, symbol="AAPL")
+        self._open("O-2", "SELL", 4_000, symbol="MSFT")
+
+        over = _checker().check_position(
+            _order(symbol="EURUSD", quantity=2_001), self.store
+        )
+        at_limit = _checker().check_position(
+            _order(symbol="EURUSD", quantity=2_000), self.store
+        )
+
+        assert over.reason == "gross position 10001 would exceed limit 10000"
+        assert at_limit.approved
+
+    def test_gross_counts_each_symbol_at_its_larger_side(self):
+        # AAPL: long 3,000 filled with a resting SELL of 1,000 -> worst cases
+        # +3,000 / +2,000 -> counts 3,000 towards gross.
+        self._open("O-1", "BUY", 3_000)
+        self.store.fill_order("O-1")
+        self._open("O-2", "SELL", 1_000)
+
+        # Larger side: 3,000 + 5,000 = 8,000 > 7,999. Had the smaller side
+        # (2,000) been used, the total would be 7,000 and pass.
+        d = _checker(gross_position_limit=7_999).check_position(
+            _order(symbol="MSFT", quantity=5_000), self.store
+        )
+
+        assert d.reason == "gross position 8000 would exceed limit 7999"
+
+    def test_flat_symbols_add_nothing_to_gross(self):
+        self._open("O-1", "BUY", 3_000, symbol="MSFT")
+        self.store.fill_order("O-1")
+        self._open("O-2", "SELL", 3_000, symbol="MSFT")
+        self.store.fill_order("O-2")
+
+        d = _checker(gross_position_limit=5_000).check_position(
+            _order(quantity=5_000), self.store
+        )
+
+        assert d.approved
+
+    def test_other_clients_exposure_is_ignored(self):
+        self._open("O-1", "BUY", 5_000, client="C2")
+
+        d = _checker().check_position(_order(quantity=5_000), self.store)
+
+        assert d.approved

@@ -59,13 +59,47 @@ class RiskChecker:
             )
         return RiskDecision(approved=True)
 
+    @staticmethod
+    def _worst_case(
+        store: PositionStore,
+        client_id: str,
+        symbol: str,
+        extra_buy: int = 0,
+        extra_sell: int = 0,
+    ) -> tuple[int, int]:
+        """(longest, shortest) position the client could reach in `symbol` if
+        every open order on that side filled, plus any extra quantity."""
+        net = store.get_net_position(client_id, symbol)
+        longest = net + store.get_open_quantity(client_id, symbol, "BUY") + extra_buy
+        shortest = net - store.get_open_quantity(client_id, symbol, "SELL") - extra_sell
+        return longest, shortest
+
     def check_position(
         self, order: ValidatedOrder, store: PositionStore
     ) -> RiskDecision:
-        current_net = store.get_net_position(order.client_id, order.symbol)
-        delta = order.quantity if order.side == "BUY" else -order.quantity
-        new_net = current_net + delta
-        new_gross = abs(new_net)
+        """Limits apply to the worst case, assuming every open order fills.
+
+        Counting only filled trades let a client stack open orders: ten
+        resting BUYs of 4,999 each all passed a 5,000 net limit.
+
+        - net: this symbol's worst-case position in the order's direction.
+        - gross: summed over ALL the client's symbols, each counted at its
+          larger worst-case side. Per symbol, gross was just abs(net), so with
+          the default limits the gross check never decided anything.
+        """
+        buying = order.side == "BUY"
+        longest, shortest = self._worst_case(
+            store,
+            order.client_id,
+            order.symbol,
+            extra_buy=order.quantity if buying else 0,
+            extra_sell=0 if buying else order.quantity,
+        )
+        new_net = longest if buying else shortest
+        new_gross = max(abs(longest), abs(shortest))
+        for symbol in store.get_symbols(order.client_id) - {order.symbol}:
+            other_long, other_short = self._worst_case(store, order.client_id, symbol)
+            new_gross += max(abs(other_long), abs(other_short))
         if new_gross > self.gross_position_limit:
             return RiskDecision(
                 approved=False,

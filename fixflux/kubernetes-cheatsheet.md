@@ -528,7 +528,7 @@ fix-gateway → raw_orders → order-service → validated_orders
 |---|---|---|---|
 | **Notional cap** | `RISK_NOTIONAL_LIMIT` | 1,000,000 | Rejects if `price × qty > limit` |
 | **Fat-finger** | `RISK_FAT_FINGER_PCT` | 10.0 | Rejects if order price deviates >N% from last trade price. Skipped if no reference price exists yet. |
-| **Gross / net position** | `RISK_GROSS_POSITION_LIMIT` / `RISK_NET_POSITION_LIMIT` | 10,000 / 5,000 | Rejects if adding this order would breach either limit. Position is tracked from filled trades (trades topic). |
+| **Gross / net position** | `RISK_GROSS_POSITION_LIMIT` / `RISK_NET_POSITION_LIMIT` | 10,000 / 5,000 | Rejects if adding this order would breach either limit, assuming every open order fills. Net is per symbol; gross is summed over all the client's symbols. Position is tracked from filled trades (trades topic) plus open orders. |
 | **Open order count** | `RISK_MAX_OPEN_ORDERS` | 10 | Rejects if the client already has this many unmatched orders outstanding. |
 
 ### State model
