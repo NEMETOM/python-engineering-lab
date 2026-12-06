@@ -1,4 +1,5 @@
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     Column,
     DateTime,
@@ -27,7 +28,10 @@ class RegulatoryReportModel(Base):
     symbol = Column(String, nullable=False)
     price = Column(Float, nullable=False)
     price_currency = Column(String)
-    quantity = Column(Integer, nullable=False)
+    # BIGINT, not INTEGER: Postgres INTEGER stops at 2,147,483,647, and a
+    # value past it failed the INSERT, so the report was dropped. Existing
+    # tables are widened at startup by migrations.widen_integer_columns.
+    quantity = Column(BigInteger, nullable=False)
     trading_timestamp = Column(DateTime(timezone=True))
     reporting_timestamp = Column(DateTime(timezone=True), nullable=False)
 
@@ -43,5 +47,6 @@ class RegulatoryReportModel(Base):
 
     status = Column(String, nullable=False)
     status_reason = Column(String)
-    publication_latency_ms = Column(Integer)
+    # INTEGER milliseconds overflow at ~24.8 days, e.g. re-reporting old trades.
+    publication_latency_ms = Column(BigInteger)
     deadline_breached = Column(Boolean, nullable=False)

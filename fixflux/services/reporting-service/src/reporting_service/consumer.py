@@ -7,6 +7,7 @@ from sqlalchemy.exc import OperationalError
 from reporting_service import config
 from reporting_service.enricher import ReportEnricher
 from reporting_service.infrastructure.kafka_client import create_consumer
+from reporting_service.migrations import widen_integer_columns
 from reporting_service.public_view import (
     FEED_READER_ROLE,
     READER_ROLE,
@@ -66,6 +67,7 @@ def handle(
     # AttributeError in extract_ctx and stop the service.
     if not isinstance(value, dict):
         logger.error(f"failed to report trade {value!r} reason=not a JSON object")
+        regulatory_reports.labels(status="FAILED").inc()
         return
     ctx = extract_ctx(value)
     with _tracer.start_as_current_span(
@@ -79,6 +81,10 @@ def handle(
         except Exception as e:  # noqa: BLE001
             span.record_exception(e)
             logger.error(f"failed to report trade {value} reason={e}")
+            # No report was stored for this trade. Counted so the
+            # RegulatoryReportFailed alert fires instead of the loss living
+            # only in a log line.
+            regulatory_reports.labels(status="FAILED").inc()
             return
 
         outcome = report.status if inserted else "DUPLICATE"
@@ -96,7 +102,7 @@ def handle(
         )
 
 
-OUTCOMES = ("REPORTABLE", "NOT_REPORTABLE", "INCOMPLETE", "DUPLICATE")
+OUTCOMES = ("REPORTABLE", "NOT_REPORTABLE", "INCOMPLETE", "DUPLICATE", "FAILED")
 
 
 def run() -> None:
@@ -108,6 +114,10 @@ def run() -> None:
     start_http_server(config.METRICS_PORT)
     logger.info(f"metrics server started on :{config.METRICS_PORT}")
     Base.metadata.create_all(bind=engine)
+    # Before the views: widening a column drops them, and the two calls below
+    # recreate them with their grants.
+    if widened := widen_integer_columns(engine):
+        logger.warning(f"regulatory_reports columns widened to BIGINT: {widened}")
     readers = {
         READER_ROLE: config.GRAFANA_READER_PASSWORD,
         FEED_READER_ROLE: config.FEED_READER_PASSWORD,

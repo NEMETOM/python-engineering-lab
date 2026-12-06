@@ -105,8 +105,12 @@ class TestSaveWithRetry:
 class TestRun:
     @pytest.fixture(autouse=True)
     def restricted_view(self):
-        # run() also sets up the regulator's restricted view; keep it off the DB.
-        with patch.object(consumer, "ensure_restricted_view", return_value=False) as m:
+        # run() also sets up the regulator's restricted view and migrates the
+        # table; keep both off the DB.
+        with (
+            patch.object(consumer, "widen_integer_columns", return_value=[]),
+            patch.object(consumer, "ensure_restricted_view", return_value=False) as m,
+        ):
             yield m
 
     def test_restricted_view_is_ensured_with_the_regulator_password(
@@ -280,8 +284,46 @@ class TestSaveWithRetryFailures:
 class TestRunStartupFailures:
     @pytest.fixture(autouse=True)
     def no_metrics_server(self):
-        with patch.object(consumer, "start_http_server"):
+        with (
+            patch.object(consumer, "start_http_server"),
+            patch.object(consumer, "widen_integer_columns", return_value=[]),
+        ):
             yield
+
+    def test_failed_migration_fails_fast(self):
+        with (
+            patch.object(consumer, "widen_integer_columns", side_effect=_db_down()),
+            patch.object(consumer, "ensure_public_view") as ensure,
+            patch.object(consumer, "create_consumer") as create_consumer,
+            pytest.raises(OperationalError, match="connection refused"),
+        ):
+            consumer.run()
+
+        ensure.assert_not_called()
+        create_consumer.assert_not_called()
+
+    def test_migration_runs_after_create_all_and_before_the_views(self):
+        # Widening drops the views; they must be recreated afterwards.
+        calls = MagicMock()
+        with (
+            patch.object(consumer.Base.metadata, "create_all", calls.create_all),
+            patch.object(consumer, "widen_integer_columns", calls.widen),
+            patch.object(consumer, "ensure_public_view", calls.public),
+            patch.object(consumer, "ensure_restricted_view", calls.restricted),
+            patch.object(consumer, "ReportRepository"),
+            patch.object(consumer, "create_consumer", return_value=[]),
+        ):
+            calls.widen.return_value = ["quantity"]
+            calls.public.return_value = []
+            calls.restricted.return_value = False
+            consumer.run()
+
+        assert [c[0] for c in calls.mock_calls] == [
+            "create_all",
+            "widen",
+            "public",
+            "restricted",
+        ]
 
     def test_database_down_at_startup_fails_fast(self):
         # Views and reader roles can't be set up: refuse to start rather than
@@ -324,3 +366,52 @@ class TestRunStartupFailures:
             pytest.raises(KafkaTimeoutError, match="Unable to bootstrap"),
         ):
             consumer.run()
+
+
+def _failed_count():
+    from prometheus_client import REGISTRY
+
+    return (
+        REGISTRY.get_sample_value("regulatory_reports_total", {"status": "FAILED"})
+        or 0.0
+    )
+
+
+class TestFailedOutcome:
+    # A trade with no stored report used to leave only a log line. It is now
+    # counted, so the RegulatoryReportFailed alert can fire.
+    @pytest.mark.parametrize(
+        "value",
+        [None, _make_payload(price=float("inf")), _make_payload(trade_id=None)],
+        ids=["non-object", "inf-price", "null-trade-id"],
+    )
+    def test_dropped_trade_is_counted_as_failed(self, value):
+        before = _failed_count()
+
+        handle(value, _make_enricher(), MagicMock())
+
+        assert _failed_count() == before + 1
+
+    def test_unrecoverable_db_error_is_counted_as_failed(self):
+        repo = MagicMock()
+        repo.save.side_effect = IntegrityError("INSERT", {}, Exception("numeric"))
+        before = _failed_count()
+
+        handle(_make_payload(), _make_enricher(), repo, sleep=MagicMock())
+
+        assert _failed_count() == before + 1
+
+    def test_stored_report_is_not_counted_as_failed(self):
+        repo = MagicMock()
+        repo.save.return_value = True
+        before = _failed_count()
+
+        handle(_make_payload(), _make_enricher(), repo)
+
+        assert _failed_count() == before
+
+
+def test_failed_is_exported_at_zero_from_startup():
+    # RegulatoryReportFailed uses increase(); a series that first appears
+    # already at 1 is invisible to it, so the first loss would never alert.
+    assert "FAILED" in consumer.OUTCOMES

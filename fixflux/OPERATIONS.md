@@ -22,6 +22,7 @@ instead of inventing one. Do not "fill in" those gaps during an incident.
 | `MiFIDRealTimeReportingBreach` | not defined                 | -        | **Not operable.** No reporting service, APA gateway or latency metric exists. See section 4.  |
 | `TradeStore5xxRateHigh`        | `prometheus_alerts.yml`     | critical | Live. Not covered here yet.                                                                   |
 | `ComplianceViolationRateSpike` | `prometheus_alerts.yml`     | warning  | Live. Not covered here yet.                                                                   |
+| `RegulatoryReportFailed`       | `prometheus_alerts.yml`     | critical | Live. A trade got no regulatory report. Find it and the reason with `docker compose logs --since 15m reporting-service \| grep "failed to report trade"`; fix the cause, then re-send the trade to `trades` (the unique `trade_id` makes a re-send safe). |
 | trade-store SLO burn alerts    | `prometheus_slo_rules.yml`  | page/ticket | Live. See `SLO.md`.                                                                        |
 
 **Paging is not wired.** Every receiver in `alertmanager.yml` is an empty placeholder. Alerts are

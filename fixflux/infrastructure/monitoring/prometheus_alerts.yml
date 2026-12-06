@@ -98,3 +98,22 @@ groups:
             Violation rate over the last 5 minutes is more than 3x the trailing
             1-hour average, and above the 5/min noise floor
             (current 5m rate: {{ $value | printf "%.2f" }}/s).
+
+      # Requires: reporting-service's /metrics (job "reporting-service", already
+      # scraped). regulatory_reports_total{status="FAILED"} counts trades whose
+      # regulatory report could not be stored at all (malformed trade, or a
+      # database error that retrying can't fix). Exported at 0 from startup,
+      # so increase() sees the first failure. Any failure is a missing
+      # regulatory record, hence critical and no `for:` delay.
+      - alert: RegulatoryReportFailed
+        expr: increase(regulatory_reports_total{job="reporting-service", status="FAILED"}[10m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "A trade's regulatory report could not be stored"
+          description: >
+            reporting-service dropped {{ $value | printf "%.0f" }} trade(s) in the
+            last 10 minutes without writing a regulatory report. The trade and
+            the reason are in its log: docker compose logs --since 15m
+            reporting-service | grep "failed to report trade".
+          runbook_url: "https://github.com/NEMETOM/python-engineering-lab/blob/main/fixflux/OPERATIONS.md#0-alert-index"

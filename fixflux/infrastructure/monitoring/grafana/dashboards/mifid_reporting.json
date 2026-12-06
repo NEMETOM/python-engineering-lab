@@ -29,7 +29,7 @@
       },
       "options": {
         "mode": "markdown",
-        "content": "**reporting-service** writes one regulatory record per trade to `regulatory_reports`. **REPORTABLE**: in scope, all reference data present. **NOT_REPORTABLE**: instrument out of scope. **INCOMPLETE**: missing LEI, instrument data or execution time (flagged, never defaulted). **DUPLICATE**: a redelivered trade absorbed by the unique `trade_id` constraint.\n\nRTS 1 Art. 14(1)(a): publish *within one minute* of execution. Latency here is execution to report creation; nothing is published to an APA. Individual reports: see the SQL in `scripts/demo-mifid-reporting.md`. Counts use `increase()`, so small totals can show as approximate values over very short ranges."
+        "content": "**reporting-service** writes one regulatory record per trade to `regulatory_reports`. **REPORTABLE**: in scope, all reference data present. **NOT_REPORTABLE**: instrument out of scope. **INCOMPLETE**: missing LEI, instrument data or execution time (flagged, never defaulted). **DUPLICATE**: a redelivered trade absorbed by the unique `trade_id` constraint. **FAILED**: no report could be stored (malformed trade or a database data error); fires the `RegulatoryReportFailed` alert.\n\nRTS 1 Art. 14(1)(a): publish *within one minute* of execution. Latency here is execution to report creation; nothing is published to an APA. Individual reports: see the SQL in `scripts/demo-mifid-reporting.md`. Counts use `increase()`, so small totals can show as approximate values over very short ranges."
       },
       "id": 1
     },
@@ -54,7 +54,7 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
+        "w": 5,
         "x": 0,
         "y": 5
       },
@@ -112,8 +112,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 6,
+        "w": 5,
+        "x": 5,
         "y": 5
       },
       "fieldConfig": {
@@ -170,8 +170,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 12,
+        "w": 5,
+        "x": 10,
         "y": 5
       },
       "fieldConfig": {
@@ -232,8 +232,8 @@
       },
       "gridPos": {
         "h": 5,
-        "w": 6,
-        "x": 18,
+        "w": 5,
+        "x": 15,
         "y": 5
       },
       "fieldConfig": {
@@ -281,6 +281,69 @@
       ],
       "description": "Redelivered trades the trade_id unique constraint turned into a no-op instead of a second record.",
       "id": 6
+    },
+    {
+      "type": "stat",
+      "title": "Failed (no report stored)",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "prometheus"
+      },
+      "gridPos": {
+        "h": 5,
+        "w": 4,
+        "x": 20,
+        "y": 5
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "none",
+          "decimals": 0,
+          "noValue": "0",
+          "color": {
+            "mode": "thresholds"
+          },
+          "thresholds": {
+            "mode": "absolute",
+            "steps": [
+              {
+                "color": "green",
+                "value": null
+              },
+              {
+                "color": "red",
+                "value": 1
+              }
+            ]
+          }
+        },
+        "overrides": []
+      },
+      "options": {
+        "reduceOptions": {
+          "calcs": [
+            "lastNotNull"
+          ],
+          "fields": "",
+          "values": false
+        },
+        "orientation": "auto",
+        "textMode": "auto",
+        "colorMode": "background",
+        "graphMode": "none"
+      },
+      "targets": [
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "prometheus"
+          },
+          "expr": "sum(increase(regulatory_reports_total{status=\"FAILED\"}[$__range]))",
+          "refId": "A"
+        }
+      ],
+      "description": "Trades with no regulatory report stored: a malformed trade or a database data error. Should always be 0; see the RegulatoryReportFailed alert.",
+      "id": 17
     },
     {
       "type": "timeseries",
