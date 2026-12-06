@@ -194,7 +194,8 @@ The injector sends client IDs as written, so every run reuses `DEMO_BUYER1` etc.
 
 - **Use the time window.** The queries above filter on the last 10 minutes. Wait that long between
   runs, or shorten the interval, or earlier runs' rows will appear too.
-- **Positions build up in risk-service.** Each run adds 1,000 EURUSD to DEMO_BUYER2's position.
+- **Positions build up in risk-service.** Each run adds 1,000 EURUSD to DEMO_BUYER2's position
+  (open orders count too, as if filled).
   Given `RISK_NET_POSITION_LIMIT=5000` in `docker-compose.yml`, expect the EURUSD order to be
   rejected from about the 6th run until risk-service restarts
   (`docker compose restart risk-service`). This is inferred from the configured limits, not

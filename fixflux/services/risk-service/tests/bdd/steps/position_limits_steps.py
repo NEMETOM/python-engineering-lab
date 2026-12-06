@@ -96,3 +96,17 @@ def step_then_can_place(context, client_id, can_place):
     assert (
         decision.approved == expected
     ), f"Expected can_place={expected}, got approved={decision.approved}: {decision.reason}"
+
+
+@given(
+    "a risk checker with gross position limit {gross:d} and net position limit {net:d}"
+)
+def step_given_gross_and_net_limits(context, gross, net):
+    _make_checker_with_store(
+        context, gross_position_limit=gross, net_position_limit=net
+    )
+
+
+@given('client "{client_id}" has an open "{side}" order for {qty:d} "{symbol}"')
+def step_given_open_order(context, client_id, side, qty, symbol):
+    context.store.record_open_order("OPEN-1", client_id, symbol, side, qty)

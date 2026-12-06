@@ -127,6 +127,8 @@ class TestTradeEventRejects:
             ("price", 0.0, "greater_than"),
             ("quantity", 0, "greater_than"),
             ("quantity", 1.5, "int_from_float"),
+            # Past the BIGINT column: would fail the INSERT, not validation.
+            ("quantity", 2**63, "less_than_equal"),
             ("timestamp", "yesterday", "datetime_from_date_parsing"),
         ],
     )
@@ -159,3 +161,7 @@ class TestRegulatoryTradeReportRejects:
             ValidationError, match="REPORTABLE report missing buyer_lei, cfi_code"
         ):
             _make_report(buyer_lei=None, cfi_code=None)
+
+
+def test_largest_bigint_quantity_is_accepted():
+    assert _trade(quantity=2**63 - 1).quantity == 2**63 - 1

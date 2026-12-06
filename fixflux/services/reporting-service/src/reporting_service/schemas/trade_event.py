@@ -14,7 +14,8 @@ class TradeEvent(BaseModel):
     # stored as REPORTABLE made the public feed's JSON response fail (500)
     # for every page that included it.
     price: float = Field(gt=0, allow_inf_nan=False)
-    quantity: int = Field(gt=0)
+    # le: the largest value the BIGINT quantity column can store.
+    quantity: int = Field(gt=0, le=2**63 - 1)
     buy_client_id: str = "UNKNOWN"
     sell_client_id: str = "UNKNOWN"
     # Execution time. Absent from trades produced before matching-engine

@@ -47,3 +47,18 @@ Feature: Position limit checks
       | initial | filled | can_place |
       | 2       | 1      | true      |
       | 2       | 2      | true      |
+
+  Scenario Outline: Open orders count towards the position limits
+    Given a risk checker with gross position limit <gross> and net position limit <net>
+    And client "CLIENT4" has an open "<open_side>" order for <open_qty> "<open_symbol>"
+    And a position order for "CLIENT4" symbol "AAPL" side "BUY" quantity <qty>
+    When the position check runs
+    Then the order is <outcome>
+
+    Examples:
+      | gross | net  | open_side | open_qty | open_symbol | qty  | outcome  |
+      | 10000 | 5000 | BUY       | 4999     | AAPL        | 1    | approved |
+      | 10000 | 5000 | BUY       | 4999     | AAPL        | 2    | rejected |
+      | 10000 | 5000 | SELL      | 4000     | AAPL        | 5000 | approved |
+      | 10000 | 5000 | BUY       | 6000     | MSFT        | 4001 | rejected |
+      | 10000 | 5000 | BUY       | 6000     | MSFT        | 4000 | approved |

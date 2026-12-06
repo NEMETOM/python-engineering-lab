@@ -53,3 +53,21 @@ class PositionStore:
 
     def get_open_order_count(self, client_id: str) -> int:
         return sum(1 for m in self._open.values() if m["client_id"] == client_id)
+
+    def get_open_quantity(self, client_id: str, symbol: str, side: str) -> int:
+        """Unfilled quantity still resting for this client, symbol and side."""
+        return sum(
+            m["quantity"]
+            for m in self._open.values()
+            if m["client_id"] == client_id
+            and m["symbol"] == symbol
+            and m["side"] == side
+        )
+
+    def get_symbols(self, client_id: str) -> set[str]:
+        """Every symbol the client has a filled position or an open order in."""
+        filled = {s for (c, s), qty in self._net.items() if c == client_id and qty}
+        resting = {
+            m["symbol"] for m in self._open.values() if m["client_id"] == client_id
+        }
+        return filled | resting
