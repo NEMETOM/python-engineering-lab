@@ -17,7 +17,7 @@ What differs between files is **how** they get loaded:
 | `instructions/*.md` | Claude has to open them itself, because `CLAUDE.md` and `rules/fixflux.md` say to | No |
 | `skills/*/SKILL.md` | Name and `description` are listed every session. The body loads only when the skill is invoked | Description only |
 | `commands/*.md` | Listed like skills. The body loads only when you type `/<name>` | Description only |
-| `agents/*.md` | Not registered as Agent-tool types here. Used only when a skill or prompt says to read one | No |
+| `agents/*.md` | Registered as Agent-tool subagent types (needs `name:` + `description:` frontmatter). Also read by the skill wrappers | Description only |
 | `settings.local.json` | Read by the Claude Code harness, not by Claude | N/A (harness) |
 
 Separately, Claude's personal memory (`~/.claude/projects/.../memory/MEMORY.md`) is also injected
@@ -66,9 +66,11 @@ Claude doesn't run these unprompted. `$ARGUMENTS` is replaced with whatever you 
 command name.
 
 ### `agents/`
-Persona files (SDET, SRE, legal counsel). See `agents/README.md` for how to invoke them. In this
-environment they reach Claude only through the skill wrappers or a prompt such as "act as
-`.claude/agents/sre_agent.md`".
+Persona files (SDET, SRE, legal counsel). See `agents/README.md` for how to invoke them. Each has
+`name:` and `description:` frontmatter, so Claude Code registers it as a subagent type (isolated
+context, `tools:` enforced). Without `name:`, Claude Code silently treats the file as documentation
+(https://code.claude.com/docs/en/sub-agents), which is why they didn't show up before 2026-12. The
+skill wrappers still work and run the persona in the current conversation instead.
 
 ### `settings.local.json`
 Permission allow-list for the harness (which shell commands run without prompting). This is the

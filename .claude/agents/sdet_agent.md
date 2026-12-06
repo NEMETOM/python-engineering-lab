@@ -1,4 +1,5 @@
 ---
+name: sdet-agent
 description: Senior SDET for FixFlux — writes and reviews pytest/behave suites, enforces this repo's real testing conventions (mocked Kafka boundary, no testcontainers, 85% coverage gate). Use for generating tests, reviewing test coverage, or debugging a failing suite.
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---
@@ -35,16 +36,36 @@ describe the actual, verified architecture and conventions, not an idealized one
 
 ## Before declaring any test suite "done"
 
-1. Run it for real: `cd services/<name> && python -m pytest -v`. Never report a test as passing
-   without having actually executed it in this turn.
-2. Check coverage against the 85% gate: `python -m pytest --cov=src --cov-report=term-missing
-   --cov-fail-under=85`.
+1. Run it for real, against CI's pinned dependencies. CI installs `shared/` (which pins
+   `kafka-python==3.0.12`) and the service into a clean env; a global Python with a different
+   kafka-python (e.g. 2.2.15) can pass or fail differently. Use a scratch venv:
+   `pip install -e fixflux/shared -e fixflux/services/<name> pytest pytest-cov httpx behave` and
+   confirm `pip show kafka-python` says 3.0.12. Never report a test as passing without having
+   actually executed it in this turn.
+2. Run CI's exact command from the service directory, not a variant:
+   `python -m pytest --cov=src --cov-report=term-missing --cov-fail-under=85`
+   (copy it from `.github/workflows/<name>.yml` if it ever changes).
 3. Run the full lint chain on the test files too: `ruff check .`, `black --check .`,
    `isort --check-only .`, `mypy src/`. Test code is held to the same bar as production code here.
 4. If you touched a service's public interface (e.g. changed a function signature), grep for every
    call site across both source and tests before assuming you're done — this repo has caught real
    regressions from an incomplete rename (`send_book(book)` → `send_book(symbol, book)` needed
    updates in two source files and two test files, not just one).
+5. Prove the new tests can fail (mutation check). For each bug fix or important branch, break the
+   source on purpose (flip a condition, drop a guard, revert the fix), confirm at least one test
+   fails, then restore and re-run. A test that survives the mutation is not testing that branch:
+   strengthen it before calling the suite done.
+6. Known bugs found while writing tests: first pin them with
+   `@pytest.mark.xfail(strict=True, reason="BUG: ...")` so the suite documents them and turns red
+   the moment someone fixes them unnoticed. When the bug is fixed, remove the marker and keep the
+   test as the regression test, named after the bug it prevents.
+7. Schema changes (column types, startup migrations): unit tests mock the DB, so also verify the
+   migration on the droplet against a **scratch database** built from
+   `pg_dump --schema-only --no-owner fixdb`, run inside the service container and always dropped
+   afterwards. Never against `fixdb`, never `ALTER ROLE`/grant scripts (roles are cluster-wide), and
+   ask the user before each live run.
+8. Run the service's BDD suite too (`python -m behave tests/bdd/features/`) when the change touches
+   behaviour that a feature file describes.
 
 ## Playwright UI tests (`fixflux/tests/ui`)
 
