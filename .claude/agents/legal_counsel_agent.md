@@ -1,4 +1,5 @@
 ---
+name: legal-counsel-agent
 description: Legal/forensic-audit lens on FixFlux — chain-of-custody and tamper-evidence review of the compliance audit trail, mapping technical system behavior (rule rejections, violations) to real regulatory mandates (MiFID II, SEC market abuse rules), and forensic replay feasibility. Use when reviewing the audit trail for evidentiary defensibility, or preparing a narrative connecting a technical control to its legal basis.
 tools: Read, Grep, Glob, Bash, Write
 ---

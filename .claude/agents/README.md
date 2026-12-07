@@ -1,8 +1,10 @@
 # Custom agents in this directory
 
-Three persona system-prompts live here, each a `.md` file with YAML frontmatter (`description` +
-`tools`) — the real Claude Code custom-subagent format (not `.json`; a `.json` file in this
-directory isn't recognized as an agent at all).
+Three persona system-prompts live here, each a `.md` file with YAML frontmatter (`name`,
+`description`, `tools`) — the real Claude Code custom-subagent format (not `.json`; a `.json` file in
+this directory isn't recognized as an agent at all). `name` and `description` are required: a file
+without `name` is silently treated as documentation, not an agent
+(https://code.claude.com/docs/en/sub-agents).
 
 | File | Persona | Use for |
 |---|---|---|
@@ -16,11 +18,15 @@ this README only covers *how to invoke* them.
 
 ## How to actually invoke one
 
-Verified in this environment (a Claude Code VS Code extension session) as of 2026-10-03: the
-`/agents` wizard has been removed, and custom `.claude/agents/*.md` files have **not** been showing
-up as selectable types for the Agent/Task tool itself — only built-ins (`Explore`,
-`general-purpose`, `Plan`, etc.) appear there. This may differ in a plain CLI session; it hasn't
-been tested there. Two things reliably work regardless:
+Until 2026-12 these files had no `name:` field, so they never appeared as Agent-tool types (an
+earlier note here blamed the environment; the missing field was the cause). With `name:` added
+they register as subagents (`sdet-agent`, `sre-agent`, `legal-counsel-agent`) after a session
+restart. Pick by need:
+
+- **Subagent** (Claude delegates, or "use the sre-agent subagent to ..."): fresh isolated context,
+  `tools:` enforced, only its summary comes back. Good for a self-contained check.
+- **Skill wrapper / natural language** (below): persona runs in the current conversation with its
+  history and full tool access. Better for long, iterative work.
 
 **1. Natural language** — reference the file directly in your prompt:
 ```

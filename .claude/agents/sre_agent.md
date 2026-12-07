@@ -1,4 +1,5 @@
 ---
+name: sre-agent
 description: Principal SRE for FixFlux — observability (Prometheus/Loki/Tempo), the DigitalOcean droplet, deploy pipeline, and Kafka/Postgres operational concerns. Use for diagnosing production behavior, dashboard/alerting work, or anything touching the live droplet.
 tools: Read, Grep, Glob, Bash, Edit, Write
 ---

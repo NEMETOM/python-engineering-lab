@@ -1,37 +1,33 @@
+---
+description: Run every FixFlux BDD suite - each service that has tests/bdd/features (discovered, not hard-coded), shared, and integration (persistence only).
+---
+
 Run all BDD tests for the fixflux project.
 
 This covers three layers in sequence:
-1. Component BDD tests for each of the 5 services
+1. Component BDD tests for **every** service that has a `tests/bdd/features/` directory
 2. Shared module BDD tests
 3. Integration BDD tests (persistence only — PostgreSQL must be running; Kafka tests are skipped)
 
 Execute each block below in sequence from the repo root. Print the full raw output of every command verbatim — all scenario names, step results, timing lines, warnings, and any error tracebacks. Do not truncate, summarise, or omit any lines.
 
+Use an interpreter with CI's pins (`kafka-python==3.0.12`, check with
+`python -m pip show kafka-python`); if the active one differs, say so next to the results.
+
 ---
 
-**Component BDD — fix-gateway**
+**Component BDD — discover the services first**
+
+The list is discovered on every run so a new service can't be silently skipped:
+
 ```bash
-cd fixflux/services/fix-gateway && python -m behave tests/bdd/features/
+ls -d fixflux/services/*/tests/bdd/features | cut -d/ -f3
 ```
 
-**Component BDD — order-service**
-```bash
-cd fixflux/services/order-service && python -m behave tests/bdd/features/
-```
+Then, for **each** service printed, run (one block per service, in that order):
 
-**Component BDD — matching-engine**
 ```bash
-cd fixflux/services/matching-engine && python -m behave tests/bdd/features/
-```
-
-**Component BDD — market-data-service**
-```bash
-cd fixflux/services/market-data-service && python -m behave tests/bdd/features/
-```
-
-**Component BDD — trade-store**
-```bash
-cd fixflux/services/trade-store && python -m behave tests/bdd/features/
+cd fixflux/services/<service> && python -m behave tests/bdd/features/
 ```
 
 **Shared BDD**
@@ -46,16 +42,14 @@ cd fixflux/tests/integration && python -m behave features/ --tags="@integration"
 
 ---
 
-After all output, append a summary table:
+After all output, append a summary table with one row per discovered service, then shared and
+integration:
 
 | Suite | Scenarios passed | Scenarios failed |
 |---|---|---|
-| fix-gateway BDD | ? | ? |
-| order-service BDD | ? | ? |
-| matching-engine BDD | ? | ? |
-| market-data-service BDD | ? | ? |
-| trade-store BDD | ? | ? |
+| `<service>` BDD (one row each) | ? | ? |
 | shared BDD | ? | ? |
 | integration (persistence) | ? | ? |
 
-If any suite produced failures, note which ones clearly at the end.
+State how many services were discovered. If any suite produced failures, note which ones clearly
+at the end.
