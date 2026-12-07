@@ -1,6 +1,9 @@
 from datetime import UTC, datetime
 from unittest.mock import MagicMock, patch
 
+import pytest
+from sqlalchemy.exc import IntegrityError, OperationalError
+
 from trade_store.repository import TradeRepository
 from trade_store.schemas.trade_event import TradeEvent
 
@@ -167,3 +170,73 @@ class TestRepositoryGetById:
         assert result["price"] == 250.5
         assert result["quantity"] == 3
         assert result["timestamp"] == "2024-06-01T12:00:00"
+
+
+def _duplicate_key():
+    return IntegrityError("INSERT", {}, Exception("duplicate key value"))
+
+
+class TestRepositoryFailures:
+    def test_new_trade_returns_true(self):
+        with patch("trade_store.repository.SessionLocal", return_value=MagicMock()):
+            assert TradeRepository().save(_make_event()) is True
+
+    # Regression: a Kafka redelivery hit the primary key and surfaced as
+    # "failed to store trade". It is now absorbed and reported as False.
+    def test_redelivered_trade_returns_false_and_rolls_back(self):
+        session = MagicMock()
+        session.commit.side_effect = _duplicate_key()
+        session.get.return_value = MagicMock()  # the row is already there
+
+        with patch("trade_store.repository.SessionLocal", return_value=session):
+            assert TradeRepository().save(_make_event()) is False
+
+        session.rollback.assert_called_once()
+        session.close.assert_called_once()
+
+    def test_integrity_error_without_an_existing_row_is_raised(self):
+        # Not a duplicate after all: never hide it as one.
+        session = MagicMock()
+        session.commit.side_effect = _duplicate_key()
+        session.get.return_value = None
+
+        with (
+            patch("trade_store.repository.SessionLocal", return_value=session),
+            pytest.raises(IntegrityError),
+        ):
+            TradeRepository().save(_make_event())
+
+        session.close.assert_called_once()
+
+    def test_connection_error_on_save_propagates(self):
+        # The consumer retries these; the repository must not swallow them.
+        session = MagicMock()
+        session.commit.side_effect = OperationalError("INSERT", {}, Exception("down"))
+
+        with (
+            patch("trade_store.repository.SessionLocal", return_value=session),
+            pytest.raises(OperationalError, match="down"),
+        ):
+            TradeRepository().save(_make_event())
+
+        session.close.assert_called_once()
+
+    @pytest.mark.parametrize("method", ["get_all", "get_by_id"])
+    def test_read_errors_propagate_and_close_the_session(self, method):
+        session = MagicMock()
+        session.query.side_effect = OperationalError("SELECT", {}, Exception("down"))
+
+        with (
+            patch("trade_store.repository.SessionLocal", return_value=session),
+            pytest.raises(OperationalError, match="down"),
+        ):
+            getattr(TradeRepository(), method)("T1")
+
+        session.close.assert_called_once()
+
+    # Regression: the column is nullable and a NULL raised AttributeError (500).
+    def test_null_timestamp_is_returned_as_none(self):
+        trade = MagicMock()
+        trade.timestamp = None
+
+        assert TradeRepository()._to_dict(trade)["timestamp"] is None
