@@ -20,8 +20,9 @@ this README only covers *how to invoke* them.
 
 Until 2026-12 these files had no `name:` field, so they never appeared as Agent-tool types (an
 earlier note here blamed the environment; the missing field was the cause). With `name:` added
-they register as subagents (`sdet-agent`, `sre-agent`, `legal-counsel-agent`) after a session
-restart. Pick by need:
+they register as subagents (`sdet-agent`, `sre-agent`, `legal-counsel-agent`); in a VS Code
+session they appeared immediately, without a restart. Pick by need (step-by-step detail in
+[What happens when you invoke one](#what-happens-when-you-invoke-one)):
 
 - **Subagent** (Claude delegates, or "use the sre-agent subagent to ..."): fresh isolated context,
   `tools:` enforced, only its summary comes back. Good for a self-contained check.
@@ -76,12 +77,182 @@ task." (`security-audit/` is different: it ships its own scripts, but still runs
 The agent `.md` files stay the single source of truth; the skills don't duplicate their content, so
 editing an agent file updates what both invocation methods do.
 
-**Important limitation, either way**: both methods run in the *current* conversation with full tool
-access — neither is an isolated subagent. The `tools:` list in each agent file's frontmatter is
-guidance on what that persona should stick to, not an enforced restriction the way a real subagent
-dispatch would apply it. If you need actual tool-access enforcement, that requires the formal
-Agent-tool subagent-type mechanism working — which, per the above, isn't currently confirmed to
-pick up these custom files in this environment.
+**Limitation of these two methods**: both run in the *current* conversation with full tool access.
+The `tools:` list in the agent file is guidance there, not a restriction. If you need it enforced,
+use the subagent route instead (see below).
+
+## What happens when you invoke one
+
+Example: the SDET persona. The SRE and legal-counsel personas follow the same flow with their own
+files. The skill and the subagent share the name `sdet-agent`; typing `/sdet-agent` always runs
+the **skill**, the subagent only runs through delegation.
+
+### A. Skill: `/sdet-agent <task>` (runs in the current conversation)
+
+```
+/sdet-agent write exception tests for trade-store
+        │
+        ▼
+0. already in context ── CLAUDE.md, personal MEMORY.md, every skill's description
+        │
+        ▼
+1. skills/sdet-agent/SKILL.md loads ── "<task>" replaces $ARGUMENTS
+        │   (it says: read agents/sdet_agent.md and adopt it)
+        ▼
+2. Claude reads agents/sdet_agent.md ── persona, non-negotiables, done-checklist
+        │   (it says: read the two instruction files first)
+        ▼
+3. Claude reads instructions/system_architecture.md + instructions/coding_standards.md
+        │   (skipped if already read this session)
+        ▼
+4. first read/edit of a fixflux/** file ── rules/fixflux.md is injected automatically
+        │
+        ▼
+5. the task itself: service source + tests, run suites, done-checklist
+```
+
+| Step | File | How it reaches Claude | Enforced? |
+|---|---|---|---|
+| 0 | `CLAUDE.md`, `MEMORY.md`, skill descriptions | Injected at session start | Yes |
+| 1 | `.claude/skills/sdet-agent/SKILL.md` | Loaded when you type `/sdet-agent` | Yes |
+| 2 | `.claude/agents/sdet_agent.md` | Claude opens it because step 1 says so | No, an instruction |
+| 3 | `.claude/instructions/*.md` (the two above) | Claude opens them because step 2 and `CLAUDE.md` say so | No, an instruction |
+| 4 | `.claude/rules/fixflux.md` | Injected on the first `fixflux/**` file access (`paths:` match) | Yes |
+| 5 | Service code and tests | Whatever the task needs | n/a |
+
+Result: the persona has the whole conversation history (earlier decisions, previous services'
+fixes) and every tool. Best for long, iterative work such as "assess, then implement, then fix
+the bugs you found".
+
+### B. Subagent: `sdet-agent` (isolated)
+
+Triggered when Claude decides to delegate a matching task, or when you ask for it: "use the
+sdet-agent subagent to audit test coverage for all services".
+
+1. The body of `agents/sdet_agent.md` **is** the subagent's system prompt; no skill, no read step.
+2. It starts with a fresh context: it sees only the brief the main conversation writes for it, not
+   the chat history. A vague brief gives a vague result.
+3. Only the tools in its `tools:` frontmatter are available (Read, Grep, Glob, Bash, Edit, Write).
+4. Steps 3 to 5 from flow A then happen inside the subagent.
+5. Only its final report comes back to the main conversation; the files it read and the commands
+   it ran stay in its own context.
+
+Not verified here: whether a subagent also gets `CLAUDE.md` and personal memory loaded. Check the
+[sub-agents docs](https://code.claude.com/docs/en/sub-agents) before relying on it; to be safe,
+put anything critical (e.g. "never touch fixdb") in the brief or the agent file itself.
+
+### Which to use
+
+| Need | Use |
+|---|---|
+| Multi-step work where earlier decisions matter | Skill (`/sdet-agent ...`) |
+| A self-contained check whose details you don't need in the main chat | Subagent |
+| `tools:` restrictions actually enforced | Subagent |
+| Several independent checks in parallel (e.g. one per service) | Subagents |
+
+## How `.claude/` fits together: agents, skills, commands, rules
+
+```
+                 ┌──────────────────────────────┐
+                 │ rules/*.md                   │  auto-injected when Claude touches a
+                 │ (path-scoped guardrails)     │  file matching `paths:`; applies to
+                 └──────────────┬───────────────┘  every flow below
+                                │
+ you type /x ──► commands/x.md  │   skills/x/SKILL.md ◄── you type /x, or Claude
+                (one-off recipe)│   (recipe + scripts)     matches its description
+                                │          │
+                                │          │ persona wrappers say "read agents/<name>.md"
+                                ▼          ▼
+                         agents/<name>.md (persona: who + ground truth + done-checklist)
+                                ▲
+ Claude delegates via the ──────┘  (also usable directly as an isolated subagent)
+ Agent tool, or you ask for it
+                                │ agents point to
+                                ▼
+                 instructions/*.md (architecture + coding standards: the shared facts)
+```
+
+| Folder | What it is | Who triggers it | Context | Holds |
+|---|---|---|---|---|
+| `agents/` | A **persona**: role, verified ground truth, non-negotiables, done-checklist | Claude delegating (Agent tool), or a skill/prompt telling Claude to read it | Subagent: isolated, `tools:` enforced. Via skill: current conversation | *Who* does the work and *to what standard* |
+| `skills/` | A **task recipe**, optionally with scripts and supporting files | You (`/name`) or Claude, when the request matches its `description` | Current conversation | *How* to do one kind of task |
+| `commands/` | The older single-file form of a skill ("custom commands have been merged into skills", [docs](https://code.claude.com/docs/en/slash-commands)) | You (`/name`); Claude too unless `disable-model-invocation: true` | Current conversation | A prompt template for one task |
+| `rules/` | **Guardrails** scoped by file path (`paths:` frontmatter) | Automatic, on the first read/edit of a matching file | Current conversation (whatever flow touches the file) | Constraints that must hold *wherever* the work comes from |
+| `instructions/` | Shared **facts** (architecture, conventions) | Read on demand, because `CLAUDE.md`, rules and agents say to | Wherever it is read | The single source of truth the others point to |
+
+Relationships, and the rule for where new content goes:
+
+- **One fact, one place.** Facts about the system live in `instructions/`; agents, skills and
+  commands point to them instead of copying them, so they can't drift apart.
+- **A persona skill is a pointer to an agent** (`skills/sdet-agent/` → `agents/sdet_agent.md`).
+  Edit the agent file; both the skill and the subagent route pick it up.
+- **A task skill can name a persona** (`security-audit` runs "as the SRE persona") but carries its
+  own steps and scripts.
+- **Rules are the safety net**: they load even if nobody remembered to read anything, so anything
+  that must never be skipped (e.g. droplet security baseline) belongs in a rule, not only in an agent.
+- **New work goes in `skills/`, not `commands/`**: skills support supporting files and scripts
+  ([docs](https://code.claude.com/docs/en/slash-commands)). Existing commands keep working.
+
+| You want to add... | Put it in |
+|---|---|
+| A new role with its own judgment and standards | `agents/` (+ optional persona skill) |
+| A repeatable procedure, especially with a script | `skills/<name>/` |
+| "Never do X when touching these files" | `rules/` |
+| A fact about the architecture or a convention | `instructions/` |
+
+## How to build a new agent
+
+1. **Check it is really a new role.** If it is a procedure ("run the audit", "validate the
+   runbook"), make a skill instead. An agent is worth it when the work needs a distinct point of
+   view, ground truth and a quality bar.
+2. **Create `.claude/agents/<file_name>.md`** with this structure:
+
+   ```markdown
+   ---
+   name: perf-agent            # REQUIRED: lowercase + hyphens; without it the file is ignored
+   description: Performance engineer for FixFlux - latency budgets, load tests, profiling.
+     Use for latency regressions, load-test design, or capacity questions.   # REQUIRED
+   tools: Read, Grep, Glob, Bash   # optional; least privilege (omit Edit/Write for review-only)
+   ---
+
+   You are a <role> for FixFlux, <one line of context>. Read
+   `.claude/instructions/system_architecture.md` first if you haven't this session.
+
+   ## Ground truth about this environment - check, don't assume
+   - Verified facts, each with how it was verified (file, command), and the traps
+     that have bitten this repo before.
+
+   ## Non-negotiables
+   - Hard rules for this persona, each with its reason.
+
+   ## Method
+   - How the persona approaches a task, step by step.
+
+   ## Before declaring done
+   1. Concrete, checkable steps (commands to run, what output proves it).
+
+   ## How to report
+   - Output format: verified vs. inferred, sources, what was not checked.
+   ```
+
+   Field rules, per the [sub-agents docs](https://code.claude.com/docs/en/sub-agents): only `name`
+   and `description` are required; a file without `name` is treated as documentation; a `name`
+   without `description` is skipped; unknown fields are ignored without an error.
+3. **Write the `description` for routing.** Claude uses it to decide when to delegate: say what the
+   persona does *and* when to use it ("Use for ..."). Vague descriptions mean it is never picked.
+4. **Point, don't copy.** Link to `instructions/*.md` for shared facts; only persona-specific
+   ground truth goes in the agent file.
+5. **Optional persona skill** for `/name` invocation in the current conversation: create
+   `.claude/skills/<name>/SKILL.md`, using `skills/sdet-agent/SKILL.md` as the template (frontmatter
+   `name`, `description`, `argument-hint`; body "Read `.claude/agents/<file>.md` in full and adopt
+   its persona ... : $ARGUMENTS").
+6. **Add a row to the table at the top of this README** and, if it has a skill, a "How to invoke"
+   example block.
+7. **Verify it registers.** It should appear in the Agent tool's list of types (it did immediately
+   in a VS Code session; restart if not). Then run one small delegated task and check that the
+   report follows your "How to report" section.
+8. **Private personas** (anything holding personal data): gitignore the files and never
+   reference them from tracked files; this repo is public.
 
 ---
 
