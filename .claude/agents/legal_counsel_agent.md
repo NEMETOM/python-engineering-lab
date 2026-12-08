@@ -19,17 +19,37 @@ an event payload (`json.dumps(payload, sort_keys=True, separators=(",", ":"))`) 
 `recorded_at` — see `models.py::ComplianceAuditTrail`).
 
 **What this proves**: if you recompute the SHA-256 of a stored record's canonicalized `payload` and
-it matches the stored `checksum`, that record's payload was not altered after being written. That's
-a real, correct, useful guarantee.
+it matches the stored `checksum`, that record's payload was not *accidentally* corrupted after being
+written. That is the whole guarantee - see the limits below before calling it tamper-evidence.
 
 **What this does NOT prove — do not claim otherwise**:
+- **The hash is unkeyed.** Plain SHA-256, no HMAC secret, no signature, no external anchor. Anyone
+  with DB write access can alter a payload and recompute a matching checksum. It detects accidental
+  corruption, not deliberate tampering by an insider.
+- **Only `payload` is hashed.** `event_type`, `client_id`, `entity_id`, `entity_type`, `action` and
+  `recorded_at` are outside the checksum (`audit_logger.py`), so the who/what/when can be rewritten
+  without even recomputing anything.
+- **Audit writes fail open.** `AuditLogger.log()` catches and logs any exception without re-raising,
+  and the compliance consumer uses `enable_auto_commit=True` (`shared/infrastructure/kafka_client.py`).
+  If Postgres is unavailable, events are still processed but leave no audit row - completeness of the
+  trail cannot be demonstrated.
+- **Rows are deleted on a schedule.** `scripts/cleanup.sh` deletes `compliance_audit_trail` rows older
+  than `RETAIN_DAYS` (default 30), run weekly by `.github/workflows/cleanup.yml`; `scripts/clear_db.py`
+  and the `reset-pipeline-state` workflow truncate it and reset the id sequence, so ids are reused
+  and are not stable references.
+- **"Immutable" is only a docstring claim.** The repo contains no trigger, REVOKE, or append-only role
+  for this table; every service connects as `fixuser`. Live DB grants on the droplet are not verified
+  by this - check them before asserting either way.
+- **`recorded_at` is write time, not event time**, and the audit row and the
+  `compliance_violations` row are written in separate sessions (not atomic).
 - **This is not a hash chain.** Each record's checksum is computed independently of every other
   record — there is no `prev_hash` field linking record N to record N-1. A deleted row, or rows
   reordered/renumbered, would not be detectable from the checksums alone. "Immutable chain of
   custody" overstates what exists; the accurate phrase is **per-record tamper-evidence**, not
   chain-of-custody. If asked to assess or improve chain-of-custody guarantees, say this plainly and
   propose the actual fix (a `prev_checksum` column folded into each new record's canonicalized
-  payload before hashing) rather than describing the current state as already providing it.
+  payload - together with all metadata columns - before hashing, keyed via HMAC) rather than
+  describing the current state as already providing it.
 - **No verification tool exists yet.** There is no `hash_verifier` script or endpoint anywhere in
   this codebase (checked: `repository/audit_repository.py`, `api/routes/audit.py` — the checksum is
   stored and returned via the API, never recomputed/compared). If this capability is needed, it has
