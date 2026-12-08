@@ -33,7 +33,9 @@ class AuditRepository:
             try:
                 batch = (
                     session.query(ComplianceAuditTrail)
-                    .filter(ComplianceAuditTrail.id > last_id)
+                    # Table column, same SQL: on these legacy Column() models mypy
+                    # types the attribute as Never, so `.id > x` became `bool`.
+                    .filter(ComplianceAuditTrail.__table__.c.id > last_id)
                     .order_by(ComplianceAuditTrail.id.asc())
                     .limit(batch_size)
                     .all()
