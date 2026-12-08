@@ -1,4 +1,4 @@
-"""Tests for config, schemas, loader, market_hours, and audit_logger."""
+"""Tests for config, schemas, loader and market_hours (audit trail: test_audit_trail.py)."""
 
 from datetime import UTC, datetime
 from pathlib import Path
@@ -166,57 +166,3 @@ class TestMarketHoursRule:
     def test_disabled_rule_always_passes(self):
         rule = MarketHoursRule({"enabled": False})
         assert rule.check({"client_id": "C1", "symbol": "EURUSD"}) is None
-
-
-# ── Audit Logger ──────────────────────────────────────────────────────────────
-
-
-class TestAuditLogger:
-    def test_logs_entry_with_checksum(self):
-        from compliance_service.engine.audit_logger import AuditLogger
-
-        mock_session = MagicMock()
-        with patch(
-            "compliance_service.engine.audit_logger.SessionLocal",
-            return_value=mock_session,
-        ):
-            auditor = AuditLogger()
-            auditor.log(
-                event_type="order_received",
-                action="raw_orders_consumed",
-                payload={"symbol": "EURUSD", "quantity": 100},
-                client_id="CLIENT1",
-            )
-
-        mock_session.add.assert_called_once()
-        mock_session.commit.assert_called_once()
-        mock_session.close.assert_called_once()
-        added = mock_session.add.call_args[0][0]
-        assert added.event_type == "order_received"
-        assert added.client_id == "CLIENT1"
-        assert added.checksum is not None
-        assert len(added.checksum) == 64
-
-    def test_checksum_is_deterministic(self):
-        from compliance_service.engine.audit_logger import _checksum
-
-        payload = {"symbol": "EURUSD", "price": 1.09, "quantity": 100}
-        assert _checksum(payload) == _checksum(payload)
-
-    def test_checksum_differs_for_different_payloads(self):
-        from compliance_service.engine.audit_logger import _checksum
-
-        assert _checksum({"a": 1}) != _checksum({"a": 2})
-
-    def test_session_always_closed_on_db_error(self):
-        from compliance_service.engine.audit_logger import AuditLogger
-
-        mock_session = MagicMock()
-        mock_session.commit.side_effect = Exception("DB down")
-        with patch(
-            "compliance_service.engine.audit_logger.SessionLocal",
-            return_value=mock_session,
-        ):
-            auditor = AuditLogger()
-            auditor.log(event_type="x", action="y", payload={})
-        mock_session.close.assert_called_once()

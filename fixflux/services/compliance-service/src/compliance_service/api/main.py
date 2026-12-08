@@ -6,6 +6,7 @@ from fastapi.staticfiles import StaticFiles
 from prometheus_client import make_asgi_app
 from starlette.middleware.base import BaseHTTPMiddleware
 
+from compliance_service import migrations
 from compliance_service.api.routes.admin import router as admin_router
 from compliance_service.api.routes.audit import router as audit_router
 from compliance_service.api.routes.health import router as health_router
@@ -41,12 +42,15 @@ def create_app() -> FastAPI:
         title="Compliance & Surveillance API",
         description=(
             "RegTech compliance engine for the FIX Protocol Simulator Pro. "
-            "Detects rule violations, tracks risk scores, and maintains an immutable audit trail."
+            "Detects rule violations, tracks risk scores, and maintains a hash-chained, append-only audit trail."
         ),
         version="1.0.0",
     )
 
     Base.metadata.create_all(bind=engine)
+    # Module reference (not a from-import) so tests can stub it in conftest.
+    if applied := migrations.run_migrations(engine):
+        logger.warning(f"schema migrations applied: {applied}")
     logger.info("Compliance database tables ensured")
 
     app.include_router(health_router)

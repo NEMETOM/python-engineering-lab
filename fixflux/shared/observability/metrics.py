@@ -62,6 +62,13 @@ violations_detected = Counter(
     "Compliance rule violations detected",
     ["rule", "severity"],
 )
+# Every failed attempt to write a compliance_audit_trail row (a retried DB
+# outage counts once per attempt). Unlabelled so it is exported at 0 from
+# startup and increase() sees the first failure.
+audit_write_failures = Counter(
+    "audit_write_failures_total",
+    "Failed attempts to write a compliance audit trail record",
+)
 
 # Kafka
 kafka_messages_consumed = Counter(

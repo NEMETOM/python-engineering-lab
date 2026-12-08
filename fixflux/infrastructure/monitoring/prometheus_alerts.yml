@@ -117,3 +117,22 @@ groups:
             the reason are in its log: docker compose logs --since 15m
             reporting-service | grep "failed to report trade".
           runbook_url: "https://github.com/NEMETOM/python-engineering-lab/blob/main/fixflux/OPERATIONS.md#0-alert-index"
+
+      # Requires: compliance-consumer's /metrics (job "compliance-consumer",
+      # port 8011). audit_write_failures_total counts every failed attempt to
+      # write a compliance_audit_trail record. Writes fail closed: a DB outage
+      # is retried in place (the consumer stops and lags), any other error
+      # skips the event with no audit record. Either way the trail is
+      # incomplete or stalled, hence critical and no `for:` delay. Unlabelled,
+      # so exported at 0 from startup and increase() sees the first failure.
+      - alert: AuditTrailWriteFailing
+        expr: increase(audit_write_failures_total{job="compliance-consumer"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Compliance audit trail writes are failing"
+          description: >
+            {{ $value | printf "%.0f" }} failed audit trail write attempt(s) in the
+            last 5 minutes. Find the cause with: docker compose logs --since 10m
+            compliance-consumer | grep -E "audit_write_failed|database unavailable".
+          runbook_url: "https://github.com/NEMETOM/python-engineering-lab/blob/main/fixflux/OPERATIONS.md#0-alert-index"

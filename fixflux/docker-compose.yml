@@ -293,6 +293,9 @@ services:
     environment:
       KAFKA_BROKER: redpanda:9092
       DATABASE_URL: postgresql+psycopg2://fixuser:fixpass@postgres:5432/fixdb
+      # HMAC key for the audit trail hash chain, from fixflux/.env. Unset means
+      # an unkeyed SHA-256 chain (logged as a warning); see audit_logger.py.
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:-}
       LOG_LEVEL: INFO
     ports:
       - "8010:8010"
@@ -312,6 +315,7 @@ services:
     environment:
       KAFKA_BROKER: redpanda:9092
       DATABASE_URL: postgresql+psycopg2://fixuser:fixpass@postgres:5432/fixdb
+      AUDIT_HMAC_KEY: ${AUDIT_HMAC_KEY:-}
       LOG_LEVEL: INFO
     ports:
       - "8011:8011"

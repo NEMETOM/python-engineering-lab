@@ -4,7 +4,8 @@ The real compliance-api FastAPI app runs in a background thread; only its
 outside world is faked:
   - Kafka: the injector's producer is a recording fake (dependency override)
   - Postgres: rule overrides live in an in-memory fake repository, and table
-    creation is disabled (the models use Postgres-only column types)
+    creation and the startup schema migrations are disabled (the models use
+    Postgres-only column types)
   - market-data-api: the browser's WebSocket is intercepted with
     page.route_web_socket, so steps push snapshots straight into the page
   - Tailwind CDN: answered with a stub that only defines .hidden, so the tests
@@ -38,6 +39,12 @@ os.environ.pop("MARKET_DATA_WS_URL", None)
 import compliance_service.infrastructure.db as _db
 
 _db.Base.metadata.create_all = MagicMock()
+
+# create_app() also runs the audit-trail schema migrations at import, which
+# connect to Postgres. Same stub as the service's unit-test conftest.
+import compliance_service.migrations as _migrations
+
+_migrations.run_migrations = MagicMock(return_value=[])
 
 import uvicorn
 from compliance_service.api.main import app

@@ -58,6 +58,13 @@ class ComplianceAuditTrail(Base):
     payload = Column(JSON, nullable=False)
     checksum = Column(String(64))
     recorded_at = Column(DateTime(timezone=True), default=lambda: datetime.now(UTC))
+    # Hash chain and Kafka provenance (engine/audit_logger.py). NULL on rows
+    # written before chaining; existing tables get them from migrations.py.
+    prev_checksum = Column(String(64))
+    hash_alg = Column(String(32))
+    source_topic = Column(String(255))
+    source_partition = Column(Integer)
+    source_offset = Column(BigInteger)
 
 
 class RuleOverride(Base):
