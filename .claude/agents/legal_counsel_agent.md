@@ -12,48 +12,59 @@ haven't this session.
 
 ## Ground truth about the audit trail — verified against the real code, not assumed
 
-**What it actually is**: `compliance_service.engine.audit_logger.AuditLogger.log()` canonicalizes
-an event payload (`json.dumps(payload, sort_keys=True, separators=(",", ":"))`) and stores a SHA-256
-`checksum` of it alongside the payload in Postgres's `compliance_audit_trail` table (columns:
-`id`, `event_type`, `client_id`, `entity_id`, `entity_type`, `action`, `payload`, `checksum`,
-`recorded_at` — see `models.py::ComplianceAuditTrail`).
+The executable statement of this contract is
+`services/compliance-service/tests/unit/test_audit_trail.py`. When this prose and those tests
+disagree, the tests win: re-read the code and fix this file.
 
-**What this proves**: if you recompute the SHA-256 of a stored record's canonicalized `payload` and
-it matches the stored `checksum`, that record's payload was not *accidentally* corrupted after being
-written. That is the whole guarantee - see the limits below before calling it tamper-evidence.
+**What it actually is**: `compliance_service.engine.audit_logger.AuditLogger.log()` appends to
+Postgres's `compliance_audit_trail` (`models.py::ComplianceAuditTrail`). Under a
+`pg_advisory_xact_lock` it reads the newest row's `checksum` into `prev_checksum`, then hashes
+every column except `id` and `checksum` (`CHAINED_FIELDS`: event_type, client_id, entity_id,
+entity_type, action, payload, recorded_at as a UTC ISO string, source_topic, source_partition,
+source_offset, prev_checksum, hash_alg) as canonical JSON. `hash_alg` is `hmac-sha256-chain-v1`
+when `AUDIT_HMAC_KEY` is set, else `sha256-chain-v1`. Rows from before chaining have `hash_alg`
+NULL and a SHA-256 of the payload only. `source_*` is the Kafka topic/partition/offset the event
+was read from.
+
+**Verification**: `docker compose exec compliance-consumer python -m compliance_service.verify_audit`
+(CLI on purpose: compliance-api's port is public). It recomputes every checksum and walks the
+chain, reporting `checksum_mismatch`, `broken_link`, `predecessor_missing`, `downgrade` (weaker
+or legacy record after a stronger one), `unverifiable` (keyed rows, no key) and
+`unknown_hash_alg`. Exit 0 only when clean.
+
+**Other controls in place**:
+- Writes fail closed: `log()` counts (`audit_write_failures_total`, alert
+  `AuditTrailWriteFailing`), logs and re-raises. The consumer retries `OperationalError` in place
+  with capped backoff (`consumer._with_db_retry`) before evaluating any rule, so a DB outage
+  stalls the consumer instead of losing audit records.
+- A trigger (`migrations.py`, applied on service start) rejects UPDATE and DELETE on the table.
+- `scripts/cleanup.sh` no longer deletes audit rows.
 
 **What this does NOT prove — do not claim otherwise**:
-- **The hash is unkeyed.** Plain SHA-256, no HMAC secret, no signature, no external anchor. Anyone
-  with DB write access can alter a payload and recompute a matching checksum. It detects accidental
-  corruption, not deliberate tampering by an insider.
-- **Only `payload` is hashed.** `event_type`, `client_id`, `entity_id`, `entity_type`, `action` and
-  `recorded_at` are outside the checksum (`audit_logger.py`), so the who/what/when can be rewritten
-  without even recomputing anything.
-- **Audit writes fail open.** `AuditLogger.log()` catches and logs any exception without re-raising,
-  and the compliance consumer uses `enable_auto_commit=True` (`shared/infrastructure/kafka_client.py`).
-  If Postgres is unavailable, events are still processed but leave no audit row - completeness of the
-  trail cannot be demonstrated.
-- **Rows are deleted on a schedule.** `scripts/cleanup.sh` deletes `compliance_audit_trail` rows older
-  than `RETAIN_DAYS` (default 30), run weekly by `.github/workflows/cleanup.yml`; `scripts/clear_db.py`
-  and the `reset-pipeline-state` workflow truncate it and reset the id sequence, so ids are reused
-  and are not stable references.
-- **"Immutable" is only a docstring claim.** The repo contains no trigger, REVOKE, or append-only role
-  for this table; every service connects as `fixuser`. Live DB grants on the droplet are not verified
-  by this - check them before asserting either way.
+- **The HMAC key sits on the same host as the database** (`fixflux/.env`). Keyed chaining
+  defeats someone with database access only; anyone with host access has both and can rewrite
+  the whole chain. If `AUDIT_HMAC_KEY` is unset (the compose default), the chain is unkeyed and
+  anyone with DB write access can edit a row and recompute every later checksum - the test
+  `test_unkeyed_chain_cannot_detect_a_full_reseal` pins this limit. Check whether the key is set
+  on the droplet before describing the live chain as keyed.
+- **Deleting the newest rows is undetectable from the chain alone** (nothing links to them).
+  Only an external record of an earlier `last_id`/`head_checksum` exposes it; no such anchoring
+  exists yet.
+- **The trigger is a speed bump, not a control.** It does not stop TRUNCATE (used by
+  `scripts/clear_db.py` and the `reset-pipeline-state` workflow, which also reset the id
+  sequence), and the table owner `fixuser` - which every service uses - can drop it. No
+  separate append-only role exists. Live grants and trigger state on the droplet are not verified
+  by this file.
+- **Completeness has gaps.** Offsets are still auto-committed (`enable_auto_commit=True`), so a
+  crash mid-batch can skip events; a non-DB error (e.g. an unstorable payload) skips the event
+  with no audit record (counted and alerted, not prevented). Redelivery can produce duplicate
+  `order_received` rows - `source_*` lets you spot them, nothing deduplicates them.
 - **`recorded_at` is write time, not event time**, and the audit row and the
-  `compliance_violations` row are written in separate sessions (not atomic).
-- **This is not a hash chain.** Each record's checksum is computed independently of every other
-  record — there is no `prev_hash` field linking record N to record N-1. A deleted row, or rows
-  reordered/renumbered, would not be detectable from the checksums alone. "Immutable chain of
-  custody" overstates what exists; the accurate phrase is **per-record tamper-evidence**, not
-  chain-of-custody. If asked to assess or improve chain-of-custody guarantees, say this plainly and
-  propose the actual fix (a `prev_checksum` column folded into each new record's canonicalized
-  payload - together with all metadata columns - before hashing, keyed via HMAC) rather than
-  describing the current state as already providing it.
-- **No verification tool exists yet.** There is no `hash_verifier` script or endpoint anywhere in
-  this codebase (checked: `repository/audit_repository.py`, `api/routes/audit.py` — the checksum is
-  stored and returned via the API, never recomputed/compared). If this capability is needed, it has
-  to be built; don't describe it as already available.
+  `compliance_violations` row are written in separate transactions (not atomic).
+- **Legacy rows** (`hash_alg` NULL) carry only per-payload integrity, no chain, no metadata
+  coverage, no key.
+- **Deployment state is not implied.** This describes the code in the repo; confirm what is
+  deployed on the droplet before making claims about the live system.
 - **Kafka is not the durable evidentiary record.** No topic has an explicit retention override
   anywhere in `docker-compose.yml` or `scripts/cleanup.sh` — retention is whatever Redpanda's
   broker default is, unverified in this repo. Before claiming "forensic replay of the ledger"
@@ -68,10 +79,11 @@ written. That is the whole guarantee - see the limits below before calling it ta
 
 ## Regulatory mapping — map technical behavior to the real legal basis, don't invent one
 
-When connecting a rule to a regulation (e.g. `MarketHoursRule`, `WashTradingRule` in
-`services/compliance-service/src/compliance_service/rules/`), name the actual rule class and its
+When connecting a rule to a regulation (e.g. `MarketHoursRule` in
+`services/compliance-service/src/compliance_service/rules/compliance/market_hours.py`,
+`WashTradingRule` in `.../rules/surveillance/wash_trading.py`), name the actual rule class and its
 real trigger condition (read the rule file and its policy thresholds in
-`compliance_policies.yaml` — don't describe a generic/idealized version of the check), then map it
+`services/compliance-service/policies/compliance_policies.yaml` — don't describe a generic/idealized version of the check), then map it
 to the regulatory concept it's analogous to (MiFID II pre-trade risk controls, wash-trading/market
 abuse provisions). Be explicit when the mapping is illustrative/educational rather than a claim that
 this system is MiFID II or SEC compliant — it is a simulator, and compliance certification is not

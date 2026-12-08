@@ -143,3 +143,135 @@ class TestRefreshRuleOverrides:
             _refresh_rule_overrides({})
 
         assert mock_repo_cls.return_value.get_all.call_count == 2
+
+
+# ── Fail-closed audit writes and DB retry ─────────────────────────────────────
+
+
+def _operational_error():
+    from sqlalchemy.exc import OperationalError
+
+    return OperationalError("SELECT 1", {}, Exception("connection refused"))
+
+
+class TestWithDbRetry:
+    @pytest.mark.parametrize(
+        "failures, expected_sleeps", [(1, [1.0]), (3, [1.0, 2.0, 4.0])]
+    )
+    def test_retries_operational_errors_then_returns(self, failures, expected_sleeps):
+        from compliance_service.consumer import _with_db_retry
+
+        fn = MagicMock(side_effect=[_operational_error()] * failures + ["ok"])
+        sleep = MagicMock()
+        assert _with_db_retry(fn, "a", sleep=sleep, k=1) == "ok"
+        assert [c.args[0] for c in sleep.call_args_list] == expected_sleeps
+        fn.assert_called_with("a", k=1)
+
+    def test_backoff_is_capped(self):
+        from compliance_service.consumer import _with_db_retry
+
+        fn = MagicMock(side_effect=[_operational_error()] * 4 + ["ok"])
+        sleep = MagicMock()
+        _with_db_retry(fn, sleep=sleep, max_backoff=3.0)
+        assert [c.args[0] for c in sleep.call_args_list] == [1.0, 2.0, 3.0, 3.0]
+
+    @pytest.mark.parametrize("error", [ValueError("bad data"), KeyError("x")])
+    def test_other_errors_propagate_without_retry(self, error):
+        from compliance_service.consumer import _with_db_retry
+
+        fn = MagicMock(side_effect=error)
+        sleep = MagicMock()
+        with pytest.raises(type(error)):
+            _with_db_retry(fn, sleep=sleep)
+        sleep.assert_not_called()
+
+
+class TestProcessEventAudit:
+    def test_receipt_is_audited_with_provenance_before_evaluation(self):
+        from compliance_service.consumer import _process_event
+        from compliance_service.engine.audit_logger import KafkaSource
+
+        rules_engine, risk_scorer, repo, auditor = _make_deps()
+        order = MagicMock()
+        order.attach_mock(auditor.log, "log")
+        order.attach_mock(rules_engine.evaluate, "evaluate")
+        source = KafkaSource("raw_orders", 0, 7)
+        _process_event(
+            {"client_id": "C9"},
+            rules_engine,
+            risk_scorer,
+            repo,
+            auditor,
+            "raw_orders",
+            source=source,
+        )
+        assert [c[0] for c in order.mock_calls] == ["log", "evaluate"]
+        assert auditor.log.call_args.kwargs["source"] == source
+
+    def test_db_outage_on_receipt_is_retried_not_skipped(self):
+        from compliance_service.consumer import _process_event
+
+        rules_engine, risk_scorer, repo, auditor = _make_deps()
+        auditor.log.side_effect = [_operational_error(), None]
+        _process_event(
+            {},
+            rules_engine,
+            risk_scorer,
+            repo,
+            auditor,
+            "raw_orders",
+            sleep=MagicMock(),
+        )
+        assert auditor.log.call_count == 2
+        rules_engine.evaluate.assert_called_once()
+
+    def test_unrecoverable_audit_failure_stops_evaluation(self):
+        from compliance_service.consumer import _process_event
+
+        rules_engine, risk_scorer, repo, auditor = _make_deps()
+        auditor.log.side_effect = ValueError("unserialisable")
+        with pytest.raises(ValueError):
+            _process_event({}, rules_engine, risk_scorer, repo, auditor, "raw_orders")
+        rules_engine.evaluate.assert_not_called()
+
+    @patch("compliance_service.consumer.violations_detected")
+    def test_violation_writes_are_retried_and_rules_evaluated_once(self, _counter):
+        from compliance_service.consumer import _process_event
+
+        rules_engine, risk_scorer, repo, auditor = _make_deps(
+            violations=[_make_violation()]
+        )
+        repo.save.side_effect = [_operational_error(), "VID-001"]
+        repo.upsert_risk_score.side_effect = [_operational_error(), None]
+        _process_event(
+            {},
+            rules_engine,
+            risk_scorer,
+            repo,
+            auditor,
+            "raw_orders",
+            sleep=MagicMock(),
+        )
+        rules_engine.evaluate.assert_called_once()
+        assert repo.save.call_count == 2
+        assert repo.upsert_risk_score.call_count == 2
+        violation_audit = auditor.log.call_args_list[-1].kwargs
+        assert violation_audit["entity_id"] == "VID-001"
+
+
+class TestRunConsumerProvenance:
+    @patch("compliance_service.consumer._process_event")
+    @patch("compliance_service.consumer.create_consumer")
+    @patch("compliance_service.consumer.AuditLogger")
+    @patch("compliance_service.consumer.ViolationRepository")
+    @patch("compliance_service.consumer.load_policies", return_value={})
+    def test_passes_topic_partition_offset(self, _p, _r, _a, mock_create, mock_process):
+        from compliance_service.consumer import _run_consumer
+        from compliance_service.engine.audit_logger import KafkaSource
+
+        msg = MagicMock(value={"a": 1}, topic="raw_orders", partition=3, offset=99)
+        mock_create.return_value = [msg]
+        _run_consumer("raw_orders", "compliance-raw", MagicMock())
+        assert mock_process.call_args.kwargs["source"] == KafkaSource(
+            "raw_orders", 3, 99
+        )

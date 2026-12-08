@@ -1,15 +1,18 @@
 import os
 import threading
 import time
-from typing import Any
+from collections.abc import Callable
+from typing import Any, TypeVar
 
 from prometheus_client import start_http_server
+from sqlalchemy.exc import OperationalError
 
 from compliance_service.config import load_policies
-from compliance_service.engine.audit_logger import AuditLogger
+from compliance_service.engine.audit_logger import AuditLogger, KafkaSource
 from compliance_service.engine.risk_scorer import RiskScorer
 from compliance_service.engine.rules_engine import RulesEngine
 from compliance_service.infrastructure.db import Base, engine
+from compliance_service.migrations import run_migrations
 from compliance_service.repository.rule_override_repository import (
     RuleOverrideRepository,
 )
@@ -31,6 +34,39 @@ _OVERRIDE_REFRESH_SECONDS = int(
     os.getenv("COMPLIANCE_RULE_OVERRIDE_REFRESH_SECONDS", "5")
 )
 _METRICS_PORT = 8011
+_MAX_BACKOFF_SECONDS = 30.0
+
+T = TypeVar("T")
+
+
+def _with_db_retry(
+    fn: Callable[..., T],
+    *args: Any,
+    sleep: Callable[[float], None] = time.sleep,
+    max_backoff: float = _MAX_BACKOFF_SECONDS,
+    **kwargs: Any,
+) -> T:
+    """Call fn, retrying connection-level DB failures with capped backoff.
+
+    Offsets are auto-committed, so an event skipped while Postgres is down is
+    never read again: its audit record (and any violation) used to be lost
+    with one error log. Retrying in place holds the partition instead; a
+    lagging consumer is visible (KafkaConsumerLagHigh), a missing audit record
+    is not. Only OperationalError is retried, as in trade-store; anything else
+    is a data problem and propagates. Each DB write is retried on its own, so
+    rules (some of them stateful) are evaluated exactly once per event.
+    """
+    backoff = 1.0
+    while True:
+        try:
+            return fn(*args, **kwargs)
+        except OperationalError as exc:
+            logger.warning(
+                f"database unavailable, retrying {getattr(fn, '__name__', fn)} "
+                f"in {backoff:.0f}s: {exc}"
+            )
+            sleep(backoff)
+            backoff = min(backoff * 2, max_backoff)
 
 
 def _build_rule_registry(
@@ -85,14 +121,20 @@ def _process_event(
     repo: ViolationRepository,
     auditor: AuditLogger,
     event_type: str,
+    source: KafkaSource | None = None,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> None:
     client_id = event.get("client_id") or event.get("49") or "UNKNOWN"
 
-    auditor.log(
+    # Fail closed: nothing is evaluated until the receipt is on the record.
+    _with_db_retry(
+        auditor.log,
         event_type="order_received",
         action=f"{event_type}_consumed",
         payload=event,
         client_id=client_id,
+        source=source,
+        sleep=sleep,
     )
 
     violations = rules_engine.evaluate(event)
@@ -108,19 +150,26 @@ def _process_event(
             rule=violation.rule_name, severity=violation.severity.value
         ).inc()
         score = risk_scorer.score(violation)
-        violation_id = repo.save(violation, risk_contribution=score)
+        violation_id = _with_db_retry(
+            repo.save, violation, risk_contribution=score, sleep=sleep
+        )
 
         if violation.client_id:
-            current = repo.get_risk_score(violation.client_id)
+            current = _with_db_retry(
+                repo.get_risk_score, violation.client_id, sleep=sleep
+            )
             current_total = float(current["risk_score"]) if current else 0.0
             new_total = current_total + score
-            repo.upsert_risk_score(
+            _with_db_retry(
+                repo.upsert_risk_score,
                 client_id=violation.client_id,
                 score_delta=score,
                 is_high_risk=risk_scorer.is_high_risk(new_total),
+                sleep=sleep,
             )
 
-        auditor.log(
+        _with_db_retry(
+            auditor.log,
             event_type="violation_detected",
             action=f"rule_{violation.rule_name}_triggered",
             payload={
@@ -133,6 +182,8 @@ def _process_event(
             client_id=violation.client_id,
             entity_id=violation_id,
             entity_type="compliance_violation",
+            source=source,
+            sleep=sleep,
         )
 
 
@@ -153,6 +204,7 @@ def _run_consumer(topic: str, group_id: str, rules_engine: RulesEngine) -> None:
                 repo=repo,
                 auditor=auditor,
                 event_type=topic,
+                source=KafkaSource(msg.topic, msg.partition, msg.offset),
             )
         except Exception:
             logger.exception(
@@ -165,6 +217,8 @@ def run() -> None:
     logger.info(f"metrics server started on :{_METRICS_PORT}")
 
     Base.metadata.create_all(bind=engine)
+    if applied := run_migrations(engine):
+        logger.warning(f"schema migrations applied: {applied}")
     logger.info("Compliance database tables ensured")
 
     policies = load_policies()

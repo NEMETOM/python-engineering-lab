@@ -23,6 +23,7 @@ instead of inventing one. Do not "fill in" those gaps during an incident.
 | `TradeStore5xxRateHigh`        | `prometheus_alerts.yml`     | critical | Live. Not covered here yet.                                                                   |
 | `ComplianceViolationRateSpike` | `prometheus_alerts.yml`     | warning  | Live. Not covered here yet.                                                                   |
 | `RegulatoryReportFailed`       | `prometheus_alerts.yml`     | critical | Live. A trade got no regulatory report. Find it and the reason with `docker compose logs --since 15m reporting-service \| grep "failed to report trade"`; fix the cause, then re-send the trade to `trades` (the unique `trade_id` makes a re-send safe). |
+| `AuditTrailWriteFailing`       | `prometheus_alerts.yml`     | critical | Live. A compliance audit record could not be written. `docker compose logs --since 10m compliance-consumer \| grep -E "audit_write_failed\|database unavailable"`. A DB outage is retried in place (the consumer lags until Postgres is back, nothing is lost); any other error skipped that event with no audit record, so find it in the log and re-publish it. Afterwards run `docker compose exec compliance-consumer python -m compliance_service.verify_audit`. |
 | trade-store SLO burn alerts    | `prometheus_slo_rules.yml`  | page/ticket | Live. See `SLO.md`.                                                                        |
 
 **Paging is not wired.** Every receiver in `alertmanager.yml` is an empty placeholder. Alerts are

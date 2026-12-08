@@ -48,9 +48,10 @@ else
         && log "  compliance_violations: $result" \
         || warn "  compliance_violations cleanup failed: $result"
 
-    result=$(pg "DELETE FROM compliance_audit_trail WHERE recorded_at < NOW() - INTERVAL '${RETAIN_DAYS} days';" 2>&1) \
-        && log "  compliance_audit_trail: $result" \
-        || warn "  compliance_audit_trail cleanup failed: $result"
+    # compliance_audit_trail is deliberately not cleaned: it is append-only
+    # (a trigger rejects DELETE) and hash-chained, so deleting old rows would
+    # both fail and break verification. Wipe it only as a full reset
+    # (scripts/clear_db.py or the reset-pipeline-state workflow, which TRUNCATE).
 
     # MiFID II reports, by publication time: reporting_timestamp is NOT NULL,
     # trading_timestamp can be (INCOMPLETE reports without an execution time).
