@@ -1,0 +1,39 @@
+{
+  "additionalProperties": true,
+  "fields": {
+    "buy_order_id": {
+      "type": "string"
+    },
+    "price": {
+      "exclusiveMinimum": 0,
+      "type": "number",
+      "x-allow-inf-nan": false
+    },
+    "quantity": {
+      "exclusiveMinimum": 0,
+      "maximum": 9223372036854775807,
+      "type": "integer"
+    },
+    "sell_order_id": {
+      "type": "string"
+    },
+    "symbol": {
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "type": "string"
+    },
+    "trade_id": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "buy_order_id",
+    "price",
+    "quantity",
+    "sell_order_id",
+    "symbol",
+    "trade_id"
+  ]
+}

@@ -1,0 +1,44 @@
+{
+  "additionalProperties": true,
+  "fields": {
+    "client_id": {
+      "type": "string"
+    },
+    "order_id": {
+      "type": "string"
+    },
+    "price": {
+      "type": "number"
+    },
+    "quantity": {
+      "type": "integer"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "side": {
+      "enum": [
+        "BUY",
+        "SELL"
+      ],
+      "type": "string"
+    },
+    "symbol": {
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "client_id",
+    "order_id",
+    "price",
+    "quantity",
+    "reason",
+    "side",
+    "symbol",
+    "timestamp"
+  ]
+}
