@@ -1,0 +1,106 @@
+{
+  "additionalProperties": true,
+  "fields": {
+    "cl_ord_id": {
+      "type": "string"
+    },
+    "client_id": {
+      "type": "string"
+    },
+    "cum_qty": {
+      "type": "integer"
+    },
+    "exec_id": {
+      "type": "string"
+    },
+    "exec_type": {
+      "enum": [
+        "0",
+        "8",
+        "F"
+      ],
+      "type": "string"
+    },
+    "last_px": {
+      "anyOf": [
+        {
+          "type": "number"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "last_qty": {
+      "anyOf": [
+        {
+          "type": "integer"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "leaves_qty": {
+      "type": "integer"
+    },
+    "ord_status": {
+      "enum": [
+        "0",
+        "1",
+        "2",
+        "8"
+      ],
+      "type": "string"
+    },
+    "order_id": {
+      "type": "string"
+    },
+    "order_qty": {
+      "type": "integer"
+    },
+    "price": {
+      "type": "number"
+    },
+    "reason": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ],
+      "default": null
+    },
+    "side": {
+      "enum": [
+        "BUY",
+        "SELL"
+      ],
+      "type": "string"
+    },
+    "symbol": {
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "cl_ord_id",
+    "client_id",
+    "cum_qty",
+    "exec_type",
+    "leaves_qty",
+    "ord_status",
+    "order_id",
+    "order_qty",
+    "price",
+    "side",
+    "symbol"
+  ]
+}

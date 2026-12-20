@@ -1,0 +1,37 @@
+{
+  "additionalProperties": true,
+  "fields": {
+    "order_id": {
+      "type": "string"
+    },
+    "price": {
+      "exclusiveMinimum": 0,
+      "type": "number"
+    },
+    "quantity": {
+      "exclusiveMinimum": 0,
+      "type": "integer"
+    },
+    "side": {
+      "enum": [
+        "BUY",
+        "SELL"
+      ],
+      "type": "string"
+    },
+    "symbol": {
+      "type": "string"
+    },
+    "timestamp": {
+      "format": "date-time",
+      "type": "string"
+    }
+  },
+  "required": [
+    "order_id",
+    "price",
+    "quantity",
+    "side",
+    "symbol"
+  ]
+}

@@ -1,0 +1,31 @@
+# Config for the Kafka contract tests only (not an installable package).
+# The helper modules in this directory are first-party for BOTH ruff and isort,
+# or the two disagree on import grouping (see coding_standards.md).
+
+[tool.pytest.ini_options]
+testpaths = ["."]
+
+[tool.ruff]
+line-length = 88
+target-version = "py311"
+
+[tool.ruff.lint.isort]
+known-first-party = [
+    "contract_check",
+    "contract_registry",
+    "pipeline_capture",
+    "schema_snapshot",
+]
+
+[tool.black]
+line-length = 88
+target-version = ["py311"]
+
+[tool.isort]
+profile = "black"
+known_first_party = [
+    "contract_check",
+    "contract_registry",
+    "pipeline_capture",
+    "schema_snapshot",
+]
