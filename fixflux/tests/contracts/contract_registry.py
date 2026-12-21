@@ -6,6 +6,8 @@ Source of truth for both layers:
   - PRODUCERS / CONSUMERS: which real code publishes and parses each topic;
     test_topic_contracts.py checks every captured payload against every
     consumer of its topic (layer B).
+  - HTTP_APIS: the FastAPI apps whose OpenAPI documents openapi_snapshot.py
+    snapshots (layer C).
 
 Adding a topic, producer or consumer: register it here, capture its payloads
 in pipeline_capture.py, then run `python schema_snapshot.py --update`. The
@@ -200,6 +202,50 @@ CONSUMERS: dict[str, list[Consumer]] = {
         ),
     ],
 }
+
+# --------------------------------------------------------------- layer C
+
+
+@dataclass(frozen=True)
+class HttpApi:
+    """A REST API whose OpenAPI document is snapshotted (openapi_snapshot.py).
+
+    stubs: "module:attr" targets replaced with a no-op while the app module is
+    first imported, for apps that touch the database at import time.
+    """
+
+    target: str  # "package.module:app"
+    stubs: tuple[str, ...] = ()
+
+    def load(self) -> Any:
+        from unittest.mock import MagicMock, patch
+
+        patches = [patch(_stub_path(s), MagicMock(return_value=[])) for s in self.stubs]
+        for p in patches:
+            p.start()
+        try:
+            return _load(self.target)
+        finally:
+            for p in patches:
+                p.stop()
+
+
+def _stub_path(target: str) -> str:
+    return target.replace(":", ".")
+
+
+# Phase 1 of REST contract coverage; compliance-api and market-data-api next.
+HTTP_APIS: dict[str, HttpApi] = {
+    "trade-store": HttpApi(
+        "trade_store.api.main:app",
+        stubs=(
+            "shared.infrastructure.db:Base.metadata.create_all",
+            "trade_store.migrations:run_migrations",
+        ),
+    ),
+    "reporting-api": HttpApi("reporting_service.api.main:app"),
+}
+
 
 # Every (topic, producer) the pipeline capture must observe at least once.
 PRODUCERS: dict[str, list[str]] = {

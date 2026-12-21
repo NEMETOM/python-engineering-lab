@@ -176,6 +176,10 @@ class TestFailureModes:
     def test_naive_since_is_a_422_before_the_database(self, client, feed):
         response = client.get("/post-trade?since=2026-11-22T10:00:00")
 
+        # The standard validation-error body, like every other bad parameter
+        # (it used to be a free-text detail that broke the documented 422).
         assert response.status_code == 422
-        assert "timezone" in response.json()["detail"]
+        [error] = response.json()["detail"]
+        assert error["loc"] == ["query", "since"]
+        assert error["type"] == "timezone_aware"
         feed.fetch.assert_not_called()

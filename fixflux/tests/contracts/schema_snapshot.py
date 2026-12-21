@@ -153,7 +153,10 @@ def main(argv: list[str] | None = None) -> int:
     if not args.update:
         parser.print_help()
         return 2
-    changed = update_all()
+    import openapi_snapshot
+
+    # Kafka message models, then the REST APIs' OpenAPI documents.
+    changed = update_all() + openapi_snapshot.update_all()
     print("\n".join(f"updated: {c}" for c in changed) or "all snapshots up to date")
     return 0
 

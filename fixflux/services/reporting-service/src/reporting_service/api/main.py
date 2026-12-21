@@ -11,14 +11,16 @@ import csv
 import io
 from datetime import UTC, datetime
 from functools import lru_cache
-from typing import Literal
+from typing import Any, Literal
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import Response
+from pydantic import AwareDatetime
 from sqlalchemy import create_engine
 from sqlalchemy.exc import SQLAlchemyError
 
 from reporting_service import config
+from reporting_service.api.responses import ErrorDetail, HealthResponse, PostTradePage
 from reporting_service.feed import FEED_COLUMNS, PostTradeFeed
 from reporting_service.utils.logger import configure_logging, get_logger
 
@@ -82,23 +84,40 @@ def _to_csv(trades: list[dict]) -> str:
     return out.getvalue()
 
 
-@app.get("/health")
+_UNAVAILABLE: dict[int | str, dict[str, Any]] = {
+    503: {"model": ErrorDetail, "description": "Feed unavailable"}
+}
+
+
+@app.get("/health", response_model=HealthResponse)
 def health() -> dict:
     return {"status": "ok"}
 
 
-@app.get("/post-trade")
+@app.get(
+    "/post-trade",
+    response_model=PostTradePage,
+    responses={
+        200: {
+            "description": "A page of trades (JSON), or the same rows as CSV",
+            "content": {"text/csv": {"schema": {"type": "string"}}},
+        },
+        **_UNAVAILABLE,
+    },
+)
 def post_trade(
     symbol: str | None = Query(None, pattern=r"^[A-Za-z0-9._-]{1,16}$"),
-    since: datetime | None = Query(
-        None, description="Only trades published after this time (ISO 8601)"
+    # AwareDatetime: a naive time is an ambiguous cursor, so it is a 422 with
+    # the standard validation-error body, like every other bad parameter.
+    since: AwareDatetime | None = Query(
+        None,
+        description="Only trades published after this time (ISO 8601 with a "
+        "timezone, e.g. 2026-11-22T10:00:00Z)",
     ),
     limit: int = Query(config.FEED_DEFAULT_LIMIT, ge=1, le=config.FEED_MAX_LIMIT),
     format: Literal["json", "csv"] = "json",
     feed: PostTradeFeed = Depends(_feed),
 ):
-    if since is not None and since.tzinfo is None:
-        raise HTTPException(422, "since needs a timezone, e.g. 2026-11-22T10:00:00Z")
     symbol = symbol.upper() if symbol else None
     try:
         trades = _public(feed.fetch(symbol, since, limit))

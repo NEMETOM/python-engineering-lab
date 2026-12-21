@@ -1,8 +1,9 @@
 name: Kafka Contract Tests
 
 # Checks that every Kafka message still matches what its consumers expect
-# (fixflux/tests/contracts): JSON-schema snapshots of every message model, and
-# every real producer's payload checked against every consumer of its topic.
+# (fixflux/tests/contracts): JSON-schema snapshots of every message model,
+# every real producer's payload checked against every consumer of its topic,
+# and OpenAPI snapshots of the REST APIs.
 # No broker, no database: only KafkaProducer is faked. Runs on any change to a
 # producer, a consumer or a message model.
 on:
@@ -35,7 +36,7 @@ concurrency:
 
 jobs:
   contracts:
-    name: Schema snapshots and producer/consumer contracts
+    name: Kafka and REST API contracts
     runs-on: ubuntu-latest
 
     defaults:
@@ -73,7 +74,7 @@ jobs:
             -e ./services/market-data-api \
             -e ./services/compliance-service \
             -e ./clients/fix-replay
-          pip install pytest ruff==0.17.2 black isort
+          pip install pytest jsonschema ruff==0.17.2 black isort
           pip check
 
       - name: Lint contract tests
