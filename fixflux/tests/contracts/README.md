@@ -64,6 +64,23 @@ Two checks keep the document honest:
 market-data-api's WebSocket stream isn't in OpenAPI (OpenAPI can't describe
 WebSockets). Its messages are `MarketDataEvent`, covered by layer A instead.
 
+### Live check on the droplet
+
+`live_check.py` checks the **deployed** APIs, from `cloud-e2e.yml` (after any
+suite, or alone with the `api-contracts` choice). It runs on the droplet over
+SSH against `localhost`, so loopback-only ports stay closed, and it sends only
+GET requests, so live data is never changed. For each API it fails when:
+
+- the deployed `/openapi.json` differs from the committed snapshot (labelled
+  as above; usually the droplet isn't running the code on `main`);
+- a response to a probe in `PROBES` doesn't match the document, or returns
+  another status than the probe expects;
+- a GET operation has no probe (`test_live_check.py` also checks this in CI).
+
+The POST/PATCH operations are listed as not exercised; the unit tests cover
+them. Probes on one item (`/trades/{trade_id}`) use the first row of the list
+probe, and are skipped with a note when that list is empty.
+
 ## When a snapshot test fails
 
 1. Read the labels. **BREAKING** means messages valid before can now be
