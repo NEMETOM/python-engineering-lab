@@ -74,7 +74,7 @@ jobs:
             -e ./services/market-data-api \
             -e ./services/compliance-service \
             -e ./clients/fix-replay
-          pip install pytest jsonschema ruff==0.17.2 black isort
+          pip install pytest httpx jsonschema ruff==0.17.2 black isort
           pip check
 
       - name: Lint contract tests

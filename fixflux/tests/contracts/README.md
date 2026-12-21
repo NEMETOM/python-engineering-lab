@@ -91,7 +91,7 @@ Needs `shared`, every service and `clients/fix-replay` installed in one venv,
 as the workflow does (they install together cleanly; `pip check` passes):
 
 ```bash
-pip install -e ./shared -e ./services/<each service> -e ./clients/fix-replay pytest jsonschema
+pip install -e ./shared -e ./services/<each service> -e ./clients/fix-replay pytest httpx jsonschema
 cd tests/contracts && python -m pytest
 ```
 
