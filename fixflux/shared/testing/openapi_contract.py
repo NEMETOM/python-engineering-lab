@@ -19,7 +19,9 @@ a schema test.
 Not checked: paths outside the OpenAPI document (unknown paths, mounted apps
 like /metrics), and 500 responses (an unhandled error is a bug, not a contract).
 
-Needs the `jsonschema` package (a test dependency only).
+Needs the `jsonschema` package (a test dependency only). check_response()
+needs nothing else, so tests/contracts/live_check.py can use it on a host
+without FastAPI; Starlette is imported only by the TestClient hook.
 """
 
 from __future__ import annotations
@@ -31,7 +33,6 @@ from contextlib import contextmanager
 from typing import Any
 
 from jsonschema import Draft202012Validator
-from starlette.testclient import TestClient
 
 
 class ResponseContractError(AssertionError):
@@ -141,9 +142,11 @@ def untyped_json_responses(spec: dict[str, Any]) -> list[str]:
 @contextmanager
 def validate_responses_against_openapi() -> Iterator[None]:
     """Check every TestClient response against the app's OpenAPI document."""
+    from starlette.testclient import TestClient
+
     original = TestClient.request
 
-    def request(self: TestClient, method: str, url: Any, *args: Any, **kwargs: Any):
+    def request(self: Any, method: str, url: Any, *args: Any, **kwargs: Any):
         response = original(self, method, url, *args, **kwargs)
         openapi = getattr(self.app, "openapi", None)
         if openapi is None:  # not a FastAPI app

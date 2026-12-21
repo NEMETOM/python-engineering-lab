@@ -20,6 +20,7 @@ on:
                             # inject a fake timestamp, so it's fundamentally not triggerable
                             # on demand. The video script already handles this correctly
                             # (code walkthrough only, no live demo) - no change needed there.
+          - api-contracts  # Only the live API response check below (~10 sec)
       preserve_state:
         description: 'Skip truncating trades/violations before each scenario (keeps existing Droplet demo data - test isolation between scenarios is weaker)'
         required: true
@@ -65,11 +66,12 @@ jobs:
             cd ~/python-engineering-lab/fixflux
             apt-get install -y -q python3-pip python3-dev libpq-dev 2>/dev/null
             python3 -m pip install -q --upgrade pip
-            python3 -m pip install -q behave kafka-python==3.0.12 httpx sqlalchemy psycopg2-binary \
+            python3 -m pip install -q behave kafka-python==3.0.12 httpx jsonschema sqlalchemy psycopg2-binary \
               opentelemetry-api opentelemetry-sdk opentelemetry-exporter-otlp-proto-http
           "
 
       - name: Run ${{ github.event.inputs.test_suite }} tests
+        if: github.event.inputs.test_suite != 'api-contracts'
         env:
           SUITE: ${{ github.event.inputs.test_suite }}
           PRESERVE_STATE: ${{ github.event.inputs.preserve_state }}
@@ -97,8 +99,20 @@ jobs:
              $TAGS --no-capture \
              --junit --junit-directory /tmp/fixflux-reports/"
 
+      # Read-only (GET requests only) and run on the droplet against localhost,
+      # so loopback-only ports stay closed. Checks every REST API's deployed
+      # /openapi.json against the committed snapshot, and live responses against
+      # that document. Runs after the BDD suite (which leaves data to check),
+      # and even when it failed: the two answer different questions.
+      - name: Check live API responses against their OpenAPI documents
+        if: ${{ !cancelled() }}
+        run: |
+          ssh -i ~/.ssh/fixflux_do root@${{ secrets.DO_DROPLET_IP }} \
+            "cd ~/python-engineering-lab/fixflux && \
+             PYTHONPATH=. python3 tests/contracts/live_check.py"
+
       - name: Fetch test report from Droplet
-        if: always()
+        if: always() && github.event.inputs.test_suite != 'api-contracts'
         run: |
           mkdir -p reports
           scp -i ~/.ssh/fixflux_do \
@@ -107,7 +121,7 @@ jobs:
 
       - name: Publish test report
         uses: dorny/test-reporter@v1
-        if: always()
+        if: always() && github.event.inputs.test_suite != 'api-contracts'
         with:
           name: Cloud E2E BDD Tests (${{ github.event.inputs.test_suite }})
           path: reports/*.xml
