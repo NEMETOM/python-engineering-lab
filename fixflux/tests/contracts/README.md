@@ -1,9 +1,10 @@
-# Kafka contract tests
+# Contract tests (Kafka and REST)
 
 Checks, without a broker or a database, that every Kafka message FixFlux
-publishes can still be read correctly by everything that consumes it.
+publishes can still be read correctly by everything that consumes it, and that
+the REST APIs' documented contracts (OpenAPI) don't change unnoticed.
 CI: `.github/workflows/contract-tests.yml`, on any change to a producer, a
-consumer or a message model.
+consumer, a message model or an API.
 
 ## Why this exists
 
@@ -21,7 +22,8 @@ apart, and the usual symptom is silent: a missing `client_id` becomes
 | A. Schema snapshots | `test_schema_snapshots.py` | Any Kafka message model's JSON schema differs from `snapshots/<name>.json`. Each difference is labelled **BREAKING**, **REVIEW** or **COMPATIBLE**. |
 | B. Producer -> consumer | `test_topic_contracts.py` | A real producer's payload is rejected by a consumer, lacks a key the consumer reads (it would fall back to a default), or changes value when parsed (e.g. `"10"` coerced to `10`). |
 | B. End to end | `test_topic_contracts.py` | A value from the FIX file (client ID, symbol, price, quantity) doesn't reach the trade and the fill, or any message carries the `"UNKNOWN"` placeholder. |
-| Tooling | `test_contract_tooling.py` | The checks themselves stop catching what they exist to catch. |
+| C. OpenAPI snapshots | `test_openapi_snapshots.py` | A REST API's OpenAPI document differs from `snapshots/http/<api>.openapi.json` (labelled the same way), or a JSON response is documented without a schema. |
+| Tooling | `test_contract_tooling.py`, `test_openapi_tooling.py` | The checks themselves stop catching what they exist to catch. |
 
 Layer B runs the **real** producer and consumer code: `pipeline_capture.py`
 replaces only `KafkaProducer` (applying its real JSON serializer) and feeds each
@@ -37,16 +39,42 @@ FIX file -> fix-filedrop-client -> raw_orders -> order-service -> validated_orde
 compliance-api's injector and fix-replay also publish to `raw_orders` and are
 checked too.
 
+### REST APIs (layer C and the response check)
+
+Covered so far: trade-store and reporting-api (`HTTP_APIS` in
+`contract_registry.py`). Every JSON endpoint declares a Pydantic
+`response_model` with `extra="forbid"`, so the OpenAPI document states exactly
+which fields a client gets, and an undeclared field (e.g. an LEI leaking into
+the public feed) fails the request instead of being served.
+
+Two checks keep the document honest:
+
+- **Layer C** (here) snapshots each API's normalised OpenAPI document. Removing
+  a field or an operation, making a field nullable, or adding a required
+  parameter is **BREAKING**; adding a field or an operation is **COMPATIBLE**;
+  a status code or parameter schema change is **REVIEW**. Titles and
+  descriptions are ignored.
+- **Response check** (in each service's unit tests):
+  `shared/testing/openapi_contract.py` wraps `TestClient`, and an autouse
+  fixture in the service's `tests/unit/conftest.py` validates every JSON
+  response against `app.openapi()` (status documented, content type
+  documented, body matches the schema). A handler that returns something the
+  document doesn't promise fails the test that called it.
+
+Not yet covered: compliance-api and market-data-api.
+
 ## When a snapshot test fails
 
 1. Read the labels. **BREAKING** means messages valid before can now be
    rejected: update every producer and consumer of that topic in the same change.
    **REVIEW** (a constraint, enum or default changed) needs a person to decide
-   which direction it goes.
+   which direction it goes. For an API, BREAKING means existing clients can
+   break: reporting-api's feed is read by people outside the repo.
 2. If the change is intended, from `fixflux/tests/contracts`:
    ```bash
    python schema_snapshot.py --update
    ```
+   This refreshes both the Kafka and the OpenAPI snapshots.
 3. Commit the updated snapshot with the change, so the reviewer sees the
    contract diff.
 
@@ -63,7 +91,7 @@ Needs `shared`, every service and `clients/fix-replay` installed in one venv,
 as the workflow does (they install together cleanly; `pip check` passes):
 
 ```bash
-pip install -e ./shared -e ./services/<each service> -e ./clients/fix-replay pytest
+pip install -e ./shared -e ./services/<each service> -e ./clients/fix-replay pytest httpx jsonschema
 cd tests/contracts && python -m pytest
 ```
 

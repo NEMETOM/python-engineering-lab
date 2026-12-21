@@ -13,6 +13,7 @@ target-version = "py311"
 known-first-party = [
     "contract_check",
     "contract_registry",
+    "openapi_snapshot",
     "pipeline_capture",
     "schema_snapshot",
 ]
@@ -26,6 +27,7 @@ profile = "black"
 known_first_party = [
     "contract_check",
     "contract_registry",
+    "openapi_snapshot",
     "pipeline_capture",
     "schema_snapshot",
 ]
