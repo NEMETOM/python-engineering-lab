@@ -234,8 +234,19 @@ def _stub_path(target: str) -> str:
     return target.replace(":", ".")
 
 
-# Phase 1 of REST contract coverage; compliance-api and market-data-api next.
+# Every FastAPI app FixFlux serves. Stubs keep import-time schema setup
+# (create_all, migrations) away from a database.
 HTTP_APIS: dict[str, HttpApi] = {
+    "compliance-api": HttpApi(
+        "compliance_service.api.main:app",
+        stubs=(
+            "compliance_service.infrastructure.db:Base.metadata.create_all",
+            "compliance_service.migrations:run_migrations",
+        ),
+    ),
+    # HTTP is only /health: its WebSocket stream sends MarketDataEvent, which
+    # is snapshotted with the Kafka models above.
+    "market-data-api": HttpApi("market_data_api.api.main:app"),
     "trade-store": HttpApi(
         "trade_store.api.main:app",
         stubs=(

@@ -14,3 +14,14 @@ _db.Base.metadata.create_all = MagicMock()
 import compliance_service.migrations as _migrations
 
 _migrations.run_migrations = MagicMock(return_value=[])
+
+import pytest
+
+from shared.testing.openapi_contract import validate_responses_against_openapi
+
+
+@pytest.fixture(autouse=True)
+def _responses_match_openapi():
+    # Every TestClient response must match the app's OpenAPI document.
+    with validate_responses_against_openapi():
+        yield
