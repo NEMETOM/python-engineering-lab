@@ -5,6 +5,7 @@ from fastapi import APIRouter, Depends, Form, HTTPException, Request, UploadFile
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from compliance_service.api.responses import ErrorDetail, InjectResult
 from compliance_service.fix_parser import (
     FixParseError,
     parse_new_order_single,
@@ -37,7 +38,11 @@ def index(request: Request):
     )
 
 
-@router.post("/api/orders/inject")
+@router.post(
+    "/api/orders/inject",
+    response_model=InjectResult,
+    responses={400: {"model": ErrorDetail, "description": "No FIX lines given"}},
+)
 def inject_orders(
     raw_text: str = Form(default=""),
     file: UploadFile | None = None,

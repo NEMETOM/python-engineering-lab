@@ -41,8 +41,8 @@ checked too.
 
 ### REST APIs (layer C and the response check)
 
-Covered so far: trade-store and reporting-api (`HTTP_APIS` in
-`contract_registry.py`). Every JSON endpoint declares a Pydantic
+Covered: every FastAPI app (`HTTP_APIS` in `contract_registry.py`):
+trade-store, reporting-api, compliance-api and market-data-api. Every JSON endpoint declares a Pydantic
 `response_model` with `extra="forbid"`, so the OpenAPI document states exactly
 which fields a client gets, and an undeclared field (e.g. an LEI leaking into
 the public feed) fails the request instead of being served.
@@ -61,7 +61,8 @@ Two checks keep the document honest:
   documented, body matches the schema). A handler that returns something the
   document doesn't promise fails the test that called it.
 
-Not yet covered: compliance-api and market-data-api.
+market-data-api's WebSocket stream isn't in OpenAPI (OpenAPI can't describe
+WebSockets). Its messages are `MarketDataEvent`, covered by layer A instead.
 
 ## When a snapshot test fails
 

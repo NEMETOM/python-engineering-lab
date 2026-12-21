@@ -1,11 +1,12 @@
 from fastapi import APIRouter, Query
 
 from compliance_service.repository.audit_repository import AuditRepository
+from compliance_service.schemas.violation import AuditEntryResponse
 
 router = APIRouter(prefix="/audit", tags=["audit"])
 
 
-@router.get("")
+@router.get("", response_model=list[AuditEntryResponse])
 def list_audit_trail(
     client_id: str | None = None,
     event_type: str | None = Query(

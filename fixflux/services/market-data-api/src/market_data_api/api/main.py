@@ -3,6 +3,7 @@ from contextlib import asynccontextmanager
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
 
+from market_data_api.api.responses import HealthResponse
 from market_data_api.connection_manager import ConnectionManager
 from market_data_api.consumer import MarketDataConsumer
 from market_data_api.utils.logger import configure_logging, get_logger
@@ -27,7 +28,7 @@ async def lifespan(app: FastAPI):
 def create_app() -> FastAPI:
     app = FastAPI(title="Market Data WebSocket API", lifespan=lifespan)
 
-    @app.get("/health")
+    @app.get("/health", response_model=HealthResponse)
     def health():
         return {"status": "ok", "service": "market-data-api"}
 

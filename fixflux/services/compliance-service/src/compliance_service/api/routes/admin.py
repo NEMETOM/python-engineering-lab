@@ -4,6 +4,7 @@ from fastapi import APIRouter, HTTPException, Request
 from fastapi.responses import HTMLResponse
 from fastapi.templating import Jinja2Templates
 
+from compliance_service.api.responses import ErrorDetail, RuleToggled
 from compliance_service.config import load_policies
 from compliance_service.repository.rule_override_repository import (
     RuleOverrideRepository,
@@ -51,7 +52,11 @@ def admin_compliance_page(request: Request):
     )
 
 
-@router.post("/api/compliance/toggle")
+@router.post(
+    "/api/compliance/toggle",
+    response_model=RuleToggled,
+    responses={404: {"model": ErrorDetail, "description": "Unknown rule_id"}},
+)
 def toggle_rule(body: RuleToggleRequest):
     if body.rule_id not in RULE_IDS:
         raise HTTPException(

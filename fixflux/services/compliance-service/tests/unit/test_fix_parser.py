@@ -46,6 +46,9 @@ def test_defaults_missing_client_id_to_unknown():
         "8=FIX.4.2|35=D|49=CLIENT1|55=EURUSD|54=1|44=1.09000|",
         "8=FIX.4.2|35=D|49=CLIENT1|55=EURUSD|54=9|44=1.09000|38=100|",
         "8=FIX.4.2|35=D|49=CLIENT1|55=EURUSD|54=1|44=oops|38=100|",
+        # float() parses these; published, they'd be Infinity/NaN, not JSON.
+        "8=FIX.4.2|35=D|49=CLIENT1|55=EURUSD|54=1|44=inf|38=100|",
+        "8=FIX.4.2|35=D|49=CLIENT1|55=EURUSD|54=1|44=nan|38=100|",
     ],
 )
 def test_rejects_invalid_messages(raw):

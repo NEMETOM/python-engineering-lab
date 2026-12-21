@@ -1,3 +1,4 @@
+import math
 from datetime import UTC, datetime
 
 _SOH = "\x01"
@@ -50,6 +51,10 @@ def parse_new_order_single(raw_message: str) -> dict:
         quantity = int(tags["38"])
     except ValueError as exc:
         raise FixParseError(f"non-numeric price/quantity: {exc}") from exc
+    # float() accepts "inf"/"nan"; json.dumps would publish them as Infinity/NaN,
+    # which isn't JSON and which no consumer can parse.
+    if not math.isfinite(price):
+        raise FixParseError(f"non-finite price 44={tags['44']!r}")
 
     return {
         "msg_type": tags["35"],
